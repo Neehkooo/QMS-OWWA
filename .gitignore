@@ -1,0 +1,12 @@
+# Freebuff metadata
+.freebuff/
+
+# Secrets
+config/google-service-account.json
+*.env
+*.key
+*.pem
+
+# OS / editor
+.DS_Store
+Thumbs.db
