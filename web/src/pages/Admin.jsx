@@ -1,13 +1,28 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
 import { nowStamp } from '../lib/format'
 import { downloadFile } from '../lib/csv'
+import { parseDutyOfficerFile } from '../lib/excel'
 
 const TOKEN_KEY = 'qms_admin_token'
 
 const authInputCls =
   'w-full text-sm font-bold border-2 border-slate-300 rounded-xl px-3.5 py-2.5 focus:border-blue-700 focus:outline-none'
+
+function fmtStamp(v) {
+  if (!v) return '-'
+  const s = String(v)
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/)
+  if (!m) return s
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]))
+  return d.toLocaleString()
+}
+
+function totalRows(counts) {
+  if (!counts || typeof counts !== 'object') return 0
+  return Object.values(counts).reduce((a, b) => a + (Number(b) || 0), 0)
+}
 
 export default function Admin() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || '')
@@ -33,6 +48,9 @@ export default function Admin() {
   const [restoreFile, setRestoreFile] = useState(null)
   const [restoreData, setRestoreData] = useState(null)
   const [lastBackupInfo, setLastBackupInfo] = useState('No backup downloaded in this session yet')
+  const [backups, setBackups] = useState([])
+  const [roster, setRoster] = useState([])
+  const rosterInputRef = useRef(null)
 
   const [busy, setBusy] = useState('')
 
@@ -74,7 +92,21 @@ export default function Admin() {
         setResetEnabled(Boolean(s.auto_reset.enabled))
         setResetTime(s.auto_reset.time || '08:00')
       }
+      loadBackups(t)
+      loadRoster()
     }
+  }
+
+  async function loadRoster() {
+    const r = await api.getDutyOfficers()
+    if (r.success) setRoster(r.officers || [])
+  }
+
+  async function loadBackups(t = token) {
+    if (!t) return
+    const r = await api.admin.listBackups(t)
+    if (r.unauthorized) { clearSession(); return }
+    if (r.success) setBackups(r.backups || [])
   }
 
   async function handleRegister(e) {
@@ -222,6 +254,51 @@ export default function Admin() {
     if (!r.success) { alert(r.message || 'Backup failed.'); return }
     downloadFile(`qms_backup_${nowStamp()}.json`, JSON.stringify(r.backup, null, 2), 'application/json')
     setLastBackupInfo('Last backup requested: ' + new Date().toLocaleString())
+  }
+
+  async function downloadAutoBackup(b) {
+    setBusy('backup-' + b.id)
+    const r = await api.admin.getBackup(token, b.id)
+    setBusy('')
+    if (r.unauthorized) { clearSession(); return }
+    if (!r.success) { alert(r.message || 'Could not load that backup.'); return }
+    downloadFile(`qms_backup_${b.stamp || b.id}.json`, JSON.stringify(r.backup, null, 2), 'application/json')
+  }
+
+  async function onRosterFileChange(e) {
+    const file = e.target.files?.[0] || null
+    e.target.value = ''
+    if (!file) return
+    setBusy('import')
+    let officers = []
+    try {
+      officers = await parseDutyOfficerFile(file)
+    } catch (err) {
+      setBusy('')
+      alert(err?.message || 'Could not read that file.')
+      return
+    }
+    if (!officers.length) {
+      setBusy('')
+      alert('No duty officer names were found in that file. Put the names in the first column (and the designation in the second column).')
+      return
+    }
+    const ok = window.confirm(`Import ${officers.length} duty officer name${officers.length === 1 ? '' : 's'} from "${file.name}"?\n\nNew names are added to the roster. Names already on the roster are kept.`)
+    if (!ok) { setBusy(''); return }
+    const r = await api.admin.importDutyOfficers(token, officers)
+    setBusy('')
+    if (r.unauthorized) {
+      clearSession()
+      alert('Your session ended. Please sign in again.')
+      return
+    }
+    if (r.success) {
+      alert('✓ ' + (r.message || 'Duty officers imported.'))
+      loadRoster()
+      loadAdminStats()
+    } else {
+      alert(r.message || 'Import failed.')
+    }
   }
 
   async function onRestoreFileChange(e) {
@@ -587,6 +664,48 @@ export default function Admin() {
                 )
               })}
             </div>
+
+            {/* Duty Officer Roster & Excel Import */}
+            <div className="mt-6 pt-5 border-t border-slate-200 flex flex-col md:flex-row md:items-start justify-between gap-4">
+              <div className="flex-1">
+                <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                  <span>📋</span>
+                  <span>Duty Officer Roster &amp; Excel Import</span>
+                  <span id="rosterCount" className="text-xs font-bold text-slate-500">({roster.length} names)</span>
+                </h4>
+                <p className="text-xs text-slate-500 mt-1">
+                  These names appear in the <b>Select Duty Officer</b> list on staff stations. Import an Excel file (<b>.xlsx</b>) or CSV. Put the names in the first column, and the designation in the second column (optional).
+                </p>
+                <div id="dutyOfficerRosterList" className="mt-3 flex flex-wrap gap-1.5">
+                  {roster.length === 0 ? (
+                    <span className="text-xs text-slate-400 font-medium">No duty officers in the roster yet.</span>
+                  ) : roster.map((off) => (
+                    <span key={off.id} className="text-[11px] font-bold bg-slate-100 border border-slate-300 rounded-lg px-2.5 py-1 text-slate-700">
+                      {off.name}{off.designation ? <span className="text-slate-500 font-semibold"> — {off.designation}</span> : null}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="shrink-0">
+                <input
+                  ref={rosterInputRef}
+                  type="file"
+                  id="rosterImportFile"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={onRosterFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => rosterInputRef.current?.click()}
+                  disabled={busy === 'import'}
+                  className="py-2.5 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <span>📥</span>
+                  <span>{busy === 'import' ? 'Importing...' : 'Import Excel / CSV'}</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Automated Daily 8:00 AM Reset Panel */}
@@ -871,6 +990,60 @@ export default function Admin() {
             </div>
           </div>
 
+          {/* Automatic 5:00 PM Backup */}
+          <div className="bg-white rounded-3xl border-2 border-sky-300 p-6 shadow-sm">
+            <div>
+              <h4 className="text-base font-black text-slate-900 flex items-center gap-2">
+                <span>🕔</span>
+                <span>Automatic Backup (5:00 PM Daily)</span>
+                <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">● Active</span>
+              </h4>
+              <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
+                The server saves a full backup every day at <b>5:00 PM</b> (Philippines time). This runs on the database server, so it works even when the admin page is closed. The last 30 backups are kept.
+              </p>
+            </div>
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-black">
+                    <th className="py-2.5 px-4">Backup Date &amp; Time</th>
+                    <th className="py-2.5 px-4">Rows Saved</th>
+                    <th className="py-2.5 px-4">Type</th>
+                    <th className="py-2.5 px-4"></th>
+                  </tr>
+                </thead>
+                <tbody id="autoBackupListBody" className="divide-y divide-slate-200">
+                  {backups.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-3 px-4 text-slate-400 font-medium">
+                        No automatic backups yet. The first one will run at 5:00 PM today.
+                      </td>
+                    </tr>
+                  ) : backups.map((b) => (
+                    <tr key={b.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-bold text-slate-900">{fmtStamp(b.created_at)}</td>
+                      <td className="py-2.5 px-4 text-slate-600 font-medium">{totalRows(b.row_counts)} rows</td>
+                      <td className="py-2.5 px-4 text-slate-600 font-medium">{b.reason === 'auto_5pm' ? 'Automatic 5:00 PM' : b.reason}</td>
+                      <td className="py-2.5 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => downloadAutoBackup(b)}
+                          disabled={busy === 'backup-' + b.id}
+                          className="py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] transition cursor-pointer disabled:opacity-50"
+                        >
+                          {busy === 'backup-' + b.id ? 'Preparing...' : '⬇️ Download'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-[11px] text-slate-400 font-medium mt-3">
+              Download a backup file, then use the Restore From Backup card above to load it back.
+            </p>
+          </div>
+
           {/* Registered Admin Accounts List */}
           <div className="bg-white rounded-3xl border-2 border-slate-200 p-6 shadow-sm">
             <h3 className="text-base font-black text-slate-900 mb-3 flex items-center gap-2">
@@ -892,8 +1065,8 @@ export default function Admin() {
                     <tr key={a.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-4 font-bold text-slate-900">{a.full_name}</td>
                       <td className="py-2.5 px-4 font-mono text-blue-700 font-bold">{a.username}</td>
-                      <td className="py-2.5 px-4 text-slate-500 font-medium">{a.created_at || '-'}</td>
-                      <td className="py-2.5 px-4 text-slate-600 font-medium">{a.last_login || 'Never'}</td>
+                      <td className="py-2.5 px-4 text-slate-500 font-medium">{fmtStamp(a.created_at)}</td>
+                      <td className="py-2.5 px-4 text-slate-600 font-medium">{a.last_login ? fmtStamp(a.last_login) : 'Never'}</td>
                     </tr>
                   ))}
                 </tbody>

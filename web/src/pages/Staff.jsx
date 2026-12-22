@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { api } from '../lib/api'
 import { usePolling } from '../lib/usePolling'
-import { pad2, todayISO } from '../lib/format'
+import { pad2, todayISO, parseLocalStamp } from '../lib/format'
 
 const THEMES = {
   1: {
@@ -140,6 +140,17 @@ function CounterStation({ counterId }) {
 
   const current = state?.current && state.current.id ? state.current : null
 
+  // Ask for the duty officer on first open when nobody is signed in yet.
+  const autoPrompted = useRef(false)
+  useEffect(() => {
+    if (!state || autoPrompted.current) return
+    autoPrompted.current = true
+    if (!state.duty_officer && !getOfficerName()) {
+      promptDutyOfficerModal(true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state])
+
   // Stopwatch driven by current.called_at
   useEffect(() => {
     clearInterval(timerRef.current)
@@ -148,9 +159,13 @@ function CounterStation({ counterId }) {
       setTimerText('00:00')
       return
     }
-    const start = new Date(String(current.called_at).split('.')[0].replace(/-/g, '/')).getTime()
+    const start = parseLocalStamp(current.called_at)
     timerKeyRef.current = current.id
     function tick() {
+      if (!Number.isFinite(start)) {
+        setTimerText('00:00')
+        return
+      }
       const diff = Math.max(0, Math.floor((Date.now() - start) / 1000))
       const mins = String(Math.floor(diff / 60)).padStart(2, '0')
       const secs = String(diff % 60).padStart(2, '0')

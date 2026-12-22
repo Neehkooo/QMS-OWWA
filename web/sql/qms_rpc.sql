@@ -494,6 +494,7 @@ begin
     'recent_waiting', v_recent,
     'latest_event', v_latest,
     'total_served', v_served,
+    'total_queued_today', (select count(*) from queues where queue_date = qms_today()),
     'server_time', to_char(v_now, 'HH12:MI:SS AM'),
     'server_date', to_char(v_now, 'FMDay, FMMonth FMDD, YYYY')
   );
@@ -1267,42 +1268,191 @@ begin
 end $$;
 
 -- ============================================================
--- ADMIN: backup and restore
+-- ADMIN: duty officer roster import (Excel / CSV)
 -- ============================================================
-create or replace function qms_admin_backup(p_token uuid)
+create or replace function qms_admin_import_duty_officers(p_token uuid, p_officers jsonb)
 returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_admin int := qms_admin_id(p_token);
+  v_item jsonb;
+  v_name text;
+  v_desig text;
+  v_added int := 0;
+  v_updated int := 0;
+  v_skipped int := 0;
+  v_seen text[] := array[]::text[];
+begin
+  if v_admin is null then
+    return jsonb_build_object('success', false, 'unauthorized', true, 'message', 'Unauthorized. Please log in as administrator.');
+  end if;
+  if p_officers is null or jsonb_typeof(p_officers) <> 'array' then
+    return jsonb_build_object('success', false, 'message', 'No duty officer names were sent.');
+  end if;
+
+  for v_item in select value from jsonb_array_elements(p_officers) loop
+    v_name := upper(btrim(coalesce(
+      case when jsonb_typeof(v_item) = 'object' then v_item->>'name' else v_item #>> '{}' end, '')));
+    v_name := left(v_name, 150);
+    if v_name = '' then
+      v_skipped := v_skipped + 1;
+      continue;
+    end if;
+    if v_name = any(v_seen) then
+      v_skipped := v_skipped + 1;
+      continue;
+    end if;
+    v_seen := array_append(v_seen, v_name);
+    v_desig := nullif(left(upper(btrim(coalesce(
+      case when jsonb_typeof(v_item) = 'object' then v_item->>'designation' else '' end, ''))), 150), '');
+
+    if exists (select 1 from duty_officers where name = v_name) then
+      update duty_officers
+      set designation = coalesce(v_desig, designation), is_active = 1
+      where name = v_name;
+      v_updated := v_updated + 1;
+    else
+      insert into duty_officers (name, designation, is_active) values (v_name, v_desig, 1);
+      v_added := v_added + 1;
+    end if;
+  end loop;
+
+  return jsonb_build_object('success', true,
+    'added', v_added, 'updated', v_updated, 'skipped', v_skipped,
+    'message', 'Duty officer roster updated: ' || v_added || ' added, ' || v_updated || ' already in roster'
+      || case when v_skipped > 0 then ', ' || v_skipped || ' skipped.' else '.' end);
+end $$;
+
+-- ============================================================
+-- ADMIN: backup and restore
+-- ============================================================
+create table if not exists qms_backups (
+    id bigserial primary key,
+    created_at timestamp not null default (now() at time zone 'Asia/Manila'),
+    reason text not null default 'auto_5pm',
+    row_counts jsonb not null default '{}'::jsonb,
+    payload jsonb not null
+);
+alter table qms_backups enable row level security;
+
+create or replace function qms_build_backup(p_by text default 'system')
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
   v_tables text[] := array['queues', 'pacd_client_services', 'pacd_service_catalog', 'settings',
                            'counters', 'system_events', 'duty_officers'];
   v_out jsonb := '{}'::jsonb;
   v_counts jsonb := '{}'::jsonb;
   v_tbl text;
   v_rows jsonb;
-  v_user text;
 begin
-  if v_admin is null then
-    return jsonb_build_object('success', false, 'unauthorized', true, 'message', 'Unauthorized. Please log in as administrator.');
-  end if;
-
   foreach v_tbl in array v_tables loop
     execute format('select coalesce(jsonb_agg(to_jsonb(t)), ''[]''::jsonb) from %I t', v_tbl) into v_rows;
     v_out := v_out || jsonb_build_object(v_tbl, v_rows);
     v_counts := v_counts || jsonb_build_object(v_tbl, jsonb_array_length(v_rows));
   end loop;
 
-  select username into v_user from admin_users where id = v_admin;
-
-  return jsonb_build_object('success', true, 'backup', jsonb_build_object(
+  return jsonb_build_object(
     'format', 'owwa_qms_backup',
     'version', 1,
     'database', 'supabase',
     'generated_at', to_char(qms_now(), 'YYYY-MM-DD HH24:MI:SS'),
-    'generated_by', coalesce(v_user, 'admin'),
+    'generated_by', coalesce(nullif(btrim(coalesce(p_by, '')), ''), 'system'),
     'row_counts', v_counts,
     'tables', v_out
-  ));
+  );
+end $$;
+
+create or replace function qms_create_scheduled_backup(p_reason text default 'auto_5pm')
+returns bigint
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_payload jsonb;
+  v_id bigint;
+begin
+  v_payload := qms_build_backup('system');
+  insert into qms_backups (created_at, reason, row_counts, payload)
+  values (qms_now(), coalesce(nullif(btrim(coalesce(p_reason, '')), ''), 'auto_5pm'),
+          coalesce(v_payload->'row_counts', '{}'::jsonb), v_payload)
+  returning id into v_id;
+
+  delete from qms_backups
+  where id not in (select id from qms_backups order by id desc limit 30);
+
+  return v_id;
+end $$;
+
+-- Runs from pg_cron every hour at minute 0. It only saves one backup during
+-- the 5:00 PM hour (Asia/Manila), so it works even if cron.timezone is GMT.
+create or replace function qms_auto_backup_due()
+returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if extract(hour from qms_now()) <> 17 then
+    return false;
+  end if;
+  if exists (select 1 from qms_backups where reason = 'auto_5pm' and created_at::date = qms_today()) then
+    return false;
+  end if;
+  perform qms_create_scheduled_backup('auto_5pm');
+  return true;
+end $$;
+
+create or replace function qms_admin_list_backups(p_token uuid)
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_admin int := qms_admin_id(p_token);
+  v_list jsonb;
+begin
+  if v_admin is null then
+    return jsonb_build_object('success', false, 'unauthorized', true, 'message', 'Unauthorized. Please log in as administrator.');
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', id,
+      'created_at', created_at,
+      'stamp', to_char(created_at, 'YYYYMMDD_HH24MISS'),
+      'reason', reason,
+      'row_counts', row_counts) order by id desc), '[]'::jsonb)
+  into v_list
+  from (select * from qms_backups order by id desc limit 30) b;
+
+  return jsonb_build_object('success', true, 'backups', v_list);
+end $$;
+
+create or replace function qms_admin_get_backup(p_token uuid, p_id bigint)
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_admin int := qms_admin_id(p_token);
+  v_payload jsonb;
+begin
+  if v_admin is null then
+    return jsonb_build_object('success', false, 'unauthorized', true, 'message', 'Unauthorized. Please log in as administrator.');
+  end if;
+
+  select payload into v_payload from qms_backups where id = p_id;
+  if v_payload is null then
+    return jsonb_build_object('success', false, 'message', 'Backup not found. It may have been removed by the 30-backup limit.');
+  end if;
+
+  return jsonb_build_object('success', true, 'backup', v_payload);
+end $$;
+
+create or replace function qms_admin_backup(p_token uuid)
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_admin int := qms_admin_id(p_token);
+  v_user text;
+begin
+  if v_admin is null then
+    return jsonb_build_object('success', false, 'unauthorized', true, 'message', 'Unauthorized. Please log in as administrator.');
+  end if;
+
+  select username into v_user from admin_users where id = v_admin;
+  return jsonb_build_object('success', true, 'backup', qms_build_backup(coalesce(v_user, 'admin')));
 end $$;
 
 create or replace function qms_admin_restore_backup(p_token uuid, p_password text, p_data jsonb)
@@ -1416,10 +1566,31 @@ declare
     'qms_admin_trigger_8am_reset(uuid)',
     'qms_admin_save_auto_reset_settings(uuid,text,text)',
     'qms_admin_backup(uuid)',
-    'qms_admin_restore_backup(uuid,text,jsonb)'
+    'qms_admin_restore_backup(uuid,text,jsonb)',
+    'qms_admin_list_backups(uuid)',
+    'qms_admin_get_backup(uuid,bigint)',
+    'qms_admin_import_duty_officers(uuid,jsonb)'
   ];
 begin
   foreach f in array fns loop
     execute format('grant execute on function public.%s to anon, authenticated', f);
   end loop;
+end $$;
+revoke all on function public.qms_build_backup(text) from public, anon, authenticated;
+revoke all on function public.qms_create_scheduled_backup(text) from public, anon, authenticated;
+revoke all on function public.qms_auto_backup_due() from public, anon, authenticated;
+
+-- ============================================================
+-- Automatic 5:00 PM backup schedule (pg_cron)
+-- pg_cron runs in GMT; the job runs every hour at :00 and the
+-- function saves one backup only during the 5:00 PM Manila hour.
+-- ============================================================
+create extension if not exists pg_cron with schema pg_catalog;
+do $$
+begin
+  begin
+    perform cron.unschedule('qms-auto-backup-5pm');
+  exception when others then null;
+  end;
+  perform cron.schedule('qms-auto-backup-5pm', '0 * * * *', 'select public.qms_auto_backup_due()');
 end $$;

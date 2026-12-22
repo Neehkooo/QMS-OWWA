@@ -61,5 +61,9 @@ export const api = {
     backup: (token) => rpc('qms_admin_backup', { p_token: token }),
     restore: (token, password, data) =>
       rpc('qms_admin_restore_backup', { p_token: token, p_password: password, p_data: data }),
+    listBackups: (token) => rpc('qms_admin_list_backups', { p_token: token }),
+    getBackup: (token, id) => rpc('qms_admin_get_backup', { p_token: token, p_id: Number(id) }),
+    importDutyOfficers: (token, officers) =>
+      rpc('qms_admin_import_duty_officers', { p_token: token, p_officers: officers }),
   },
 }

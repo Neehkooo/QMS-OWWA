@@ -108,13 +108,13 @@ export default function Guard() {
   }
 
   async function refresh() {
-    const [disp, audit] = await Promise.all([api.getDisplayState(), api.getAuditReports({})])
+    const disp = await api.getDisplayState()
     if (disp.success) {
       const items = (disp.recent_waiting || disp.upcoming || []).slice(0, 5)
       recentMap.current = new Map(items.map((t) => [Number(t.id), t]))
       setRecent(items)
+      setDailyIssued(disp.total_queued_today ?? 0)
     }
-    if (audit.success) setDailyIssued(audit.stats.total_queued)
   }
   usePolling(refresh, 3000)
 

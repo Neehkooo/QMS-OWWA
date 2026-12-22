@@ -33,6 +33,17 @@ export function fmtTime(value) {
   return `${String(h).padStart(2, '0')}:${m[5]} ${ampm}`
 }
 
+// Parses server timestamps like "2026-12-22T17:05:00.123456" (Asia/Manila local time).
+export function parseLocalStamp(value) {
+  if (!value) return NaN
+  const m = String(value).match(/(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/)
+  if (!m) return NaN
+  return new Date(
+    Number(m[1]), Number(m[2]) - 1, Number(m[3]),
+    Number(m[4]), Number(m[5]), Number(m[6] || 0),
+  ).getTime()
+}
+
 export function todayISO() {
   const d = new Date()
   const p = (x) => String(x).padStart(2, '0')

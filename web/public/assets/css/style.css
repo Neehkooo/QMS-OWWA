@@ -1,5 +1,5 @@
 /* assets/css/style.css - OWWA Flat UI (Light Mode) */
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap');
+/* Font is loaded from index.html with preconnect for faster loading. */
 
 :root {
     --owwa-blue: #0038A8;         /* Philippine / OWWA Royal Blue */

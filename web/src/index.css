@@ -1,6 +1,10 @@
-/* Tailwind utility classes come from /assets/js/tailwind.min.js,
-   the same Tailwind build the original PHP pages use.
-   This file has only the old custom print and portrait rules. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Tailwind utility classes are built from source with Tailwind v3,
+   the same version the original PHP pages load from tailwind.min.js.
+   The rules below are the old custom print and portrait styles. */
 
 /* Guard kiosk thermal ticket print area (from guard.php) */
 #ticketPrintArea {
