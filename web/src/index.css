@@ -1,0 +1,24 @@
+@import "tailwindcss";
+
+html, body, #root {
+  min-height: 100%;
+}
+
+body {
+  background-color: #f1f5f9;
+  color: #0f172a;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+@media print {
+  .no-print { display: none !important; }
+  body * { visibility: hidden; }
+  #ticket-slip, #ticket-slip * { visibility: visible; }
+  #ticket-slip {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 24px;
+  }
+}

@@ -11,3 +11,7 @@ config/db.local.php
 # OS / editor
 .DS_Store
 Thumbs.db
+# React app
+web/node_modules/
+web/dist/
+web/.env.local

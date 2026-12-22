@@ -1,0 +1,141 @@
+/* assets/css/style.css - OWWA Flat UI (Light Mode) */
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap');
+
+:root {
+    --owwa-blue: #0038A8;         /* Philippine / OWWA Royal Blue */
+    --owwa-blue-dark: #002673;
+    --owwa-red: #CE1126;          /* Philippine Flag Red */
+    --owwa-red-dark: #a50b1c;
+    --owwa-gold: #D97706;         /* Clean Amber Gold */
+    --owwa-gray-bg: #f1f5f9;      /* Flat slate background */
+    --owwa-border: #e2e8f0;
+}
+
+* {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+body {
+    background-color: var(--owwa-gray-bg);
+    color: #0f172a;
+}
+
+/* Tricolor Flag Line at top of page */
+.tricolor-stripe {
+    height: 5px;
+    width: 100%;
+    background: linear-gradient(90deg, #0038A8 0%, #0038A8 45%, #ffffff 45%, #ffffff 55%, #CE1126 55%, #CE1126 100%);
+}
+
+/* Flat Cards & Panels (No gradients, no glassmorphism) */
+.flat-card {
+    background-color: #ffffff;
+    border: 1px solid var(--owwa-border);
+    box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
+}
+
+.flat-card-interactive {
+    background-color: #ffffff;
+    border: 1px solid var(--owwa-border);
+    box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.05);
+    transition: all 0.15s ease-in-out;
+}
+.flat-card-interactive:hover {
+    border-color: #94a3b8;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.06);
+    transform: translateY(-2px);
+}
+
+/* Counter 1: Flat Royal Blue Card */
+.counter-card-1 {
+    background-color: #ffffff;
+    border: 3px solid #0038A8;
+    border-radius: 1.5rem;
+    box-shadow: 0 4px 6px -1px rgba(0, 56, 168, 0.1);
+}
+
+/* Counter 2: Flat Philippine Red Card */
+.counter-card-2 {
+    background-color: #ffffff;
+    border: 3px solid #CE1126;
+    border-radius: 1.5rem;
+    box-shadow: 0 4px 6px -1px rgba(206, 17, 38, 0.1);
+}
+
+/* Counter 3: Flat Cash Counter (Emerald Green) Card */
+.counter-card-3 {
+    background-color: #ffffff;
+    border: 3px solid #047857;
+    border-radius: 1.5rem;
+    box-shadow: 0 4px 6px -1px rgba(4, 120, 87, 0.1);
+}
+
+/* Highlight flash when called */
+@keyframes flatPulseBlue {
+    0%, 100% {
+        outline: 0px solid rgba(0, 56, 168, 0);
+    }
+    50% {
+        outline: 8px solid rgba(0, 56, 168, 0.4);
+    }
+}
+
+@keyframes flatPulseRed {
+    0%, 100% {
+        outline: 0px solid rgba(206, 17, 38, 0);
+    }
+    50% {
+        outline: 8px solid rgba(206, 17, 38, 0.4);
+    }
+}
+
+@keyframes flatPulseGreen {
+    0%, 100% {
+        outline: 0px solid rgba(4, 120, 87, 0);
+    }
+    50% {
+        outline: 8px solid rgba(4, 120, 87, 0.4);
+    }
+}
+
+.pulse-highlight-blue {
+    animation: flatPulseBlue 1s infinite ease-in-out;
+}
+
+.pulse-highlight-red {
+    animation: flatPulseRed 1s infinite ease-in-out;
+}
+
+.pulse-highlight-green {
+    animation: flatPulseGreen 1s infinite ease-in-out;
+}
+
+/* Migrant's Brew Badge (Flat Amber/Brown) */
+.flat-brew-badge {
+    background-color: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fde68a;
+}
+
+/* Flat scrollbars */
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+::-webkit-scrollbar-track {
+    background: #e2e8f0;
+}
+::-webkit-scrollbar-thumb {
+    background: #94a3b8;
+    border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+    background: #64748b;
+}
+
+/* General Print Helper */
+@media print {
+    .no-print, .no-print * {
+        display: none !important;
+    }
+}
