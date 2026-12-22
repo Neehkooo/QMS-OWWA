@@ -9,9 +9,15 @@ if (!$lanIp || $lanIp === '127.0.0.1') {
 }
 $today = date('Y-m-d');
 
-// Quick stats
-$waitingCount = (int)$pdo->query("SELECT COUNT(*) FROM queues WHERE status = 'waiting'")->fetchColumn();
-$servedCount = (int)$pdo->query("SELECT COUNT(*) FROM queues WHERE queue_date = '$today' AND status = 'completed'")->fetchColumn();
+// Quick stats (single round-trip)
+$qStats = $pdo->query("
+    SELECT
+        COUNT(*) FILTER (WHERE status = 'waiting') AS waiting_count,
+        COUNT(*) FILTER (WHERE queue_date = '$today' AND status = 'completed') AS served_count
+    FROM queues
+")->fetch();
+$waitingCount = (int)($qStats['waiting_count'] ?? 0);
+$servedCount = (int)($qStats['served_count'] ?? 0);
 
 // Fetch Duty Officers assigned to counters
 $counterOfficers = [];

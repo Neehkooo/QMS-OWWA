@@ -1,6 +1,5 @@
 <?php
 // display.php - OWWA PACD & Migrant's Brew TV Display (English Flat UI)
-require_once __DIR__ . '/config/db.php';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -99,7 +98,7 @@ require_once __DIR__ . '/config/db.php';
                 </div>
 
                 <!-- Center: Giant Number & Name (High Contrast) -->
-                <div class="py-10 px-4 text-center flex-1 flex flex-col justify-center bg-white">
+                <div class="py-6 px-4 text-center flex-1 flex flex-col justify-center bg-white">
                     <span class="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">TICKET NUMBER</span>
                     <div id="priorityTag1" class="hidden mx-auto mb-1 px-3 py-0.5 rounded-full bg-amber-100 text-amber-900 border-2 border-amber-400 text-xs font-black uppercase tracking-wider">★ PRIORITY</div>
                     <div id="ticketNum1" class="text-7xl lg:text-8xl font-black tracking-tight text-[#0038A8] leading-none py-2">
@@ -143,7 +142,7 @@ require_once __DIR__ . '/config/db.php';
                 </div>
 
                 <!-- Center: Giant Number & Name (High Contrast) -->
-                <div class="py-10 px-4 text-center flex-1 flex flex-col justify-center bg-white">
+                <div class="py-6 px-4 text-center flex-1 flex flex-col justify-center bg-white">
                     <span class="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">TICKET NUMBER</span>
                     <div id="priorityTag2" class="hidden mx-auto mb-1 px-3 py-0.5 rounded-full bg-amber-100 text-amber-900 border-2 border-amber-400 text-xs font-black uppercase tracking-wider">★ PRIORITY</div>
                     <div id="ticketNum2" class="text-7xl lg:text-8xl font-black tracking-tight text-[#CE1126] leading-none py-2">
@@ -187,7 +186,7 @@ require_once __DIR__ . '/config/db.php';
                 </div>
 
                 <!-- Center: Giant Number & Name (High Contrast) -->
-                <div class="py-10 px-4 text-center flex-1 flex flex-col justify-center bg-white">
+                <div class="py-6 px-4 text-center flex-1 flex flex-col justify-center bg-white">
                     <span class="text-xs font-black uppercase tracking-widest text-slate-400 mb-1">TICKET NUMBER</span>
                     <div id="priorityTag3" class="hidden mx-auto mb-1 px-3 py-0.5 rounded-full bg-amber-100 text-amber-900 border-2 border-amber-400 text-xs font-black uppercase tracking-wider">★ PRIORITY</div>
                     <div id="ticketNum3" class="text-7xl lg:text-8xl font-black tracking-tight text-[#047857] leading-none py-2">
@@ -291,7 +290,10 @@ require_once __DIR__ . '/config/db.php';
             }
         }
 
+        let isFetchingDisplay = false;
         async function fetchDisplayState() {
+            if (isFetchingDisplay) return;
+            isFetchingDisplay = true;
             try {
                 const res = await fetch('api/queue.php?action=get_display_state');
                 const data = await res.json();
@@ -301,6 +303,8 @@ require_once __DIR__ . '/config/db.php';
                 }
             } catch (err) {
                 console.error('Display sync error:', err);
+            } finally {
+                isFetchingDisplay = false;
             }
         }
 
@@ -320,7 +324,7 @@ require_once __DIR__ . '/config/db.php';
                 document.getElementById(`clientName${slotNum}`).textContent = cData.full_name || cData.first_name;
                 badge.textContent = 'SERVING NOW';
                 badge.className = activeBadgeClass;
-                document.getElementById(`callTime${slotNum}`).textContent = `Called: ${cData.called_at ? cData.called_at.split(' ')[1] : 'Just now'}`;
+                document.getElementById(`callTime${slotNum}`).textContent = `Called: ${cData.called_at ? cData.called_at.split(' ')[1].split('.')[0] : 'Just now'}`;
 
                 if (prioTag) {
                     if (Number(cData.is_priority) === 1) {
@@ -438,7 +442,7 @@ require_once __DIR__ . '/config/db.php';
         }
 
         fetchDisplayState();
-        setInterval(fetchDisplayState, 1200);
+        setInterval(fetchDisplayState, 2500);
     </script>
 </body>
 </html>

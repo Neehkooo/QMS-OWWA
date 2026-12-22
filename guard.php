@@ -1,6 +1,6 @@
 <?php
 // guard.php - OWWA PACD & Migrant's Brew Guard Ticket Kiosk (English Flat UI)
-require_once __DIR__ . '/config/db.php';
+date_default_timezone_set('Asia/Manila');
 $today = date('Y-m-d');
 ?>
 <!DOCTYPE html>
@@ -45,6 +45,45 @@ $today = date('Y-m-d');
             @page {
                 size: 80mm auto;
                 margin: 0;
+            }
+        }
+
+        /* ---- Vertical (portrait) kiosk screens ----
+           One centered column that fills the screen, bigger text and bigger
+           tap targets. Landscape screens keep the two-column layout. */
+        @media (orientation: portrait) and (min-width: 480px) {
+            body {
+                min-height: 100dvh;
+            }
+            #kioskMain {
+                display: block !important;
+                max-width: min(94vw, 48rem) !important;
+                margin: 0 auto !important;
+                padding: 1.25rem 1rem 2rem !important;
+            }
+            #kioskFormCard {
+                width: 100% !important;
+                padding: clamp(1.25rem, 3.5vw, 2.75rem) !important;
+            }
+            #kioskStatsCard {
+                display: grid !important;
+                grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)) !important;
+                gap: 1rem !important;
+                margin-top: 1rem !important;
+            }
+            #kioskStatsCard > * + * {
+                margin-top: 0 !important;
+            }
+            #kioskFormCard label {
+                font-size: clamp(0.75rem, 1.05vw, 0.95rem);
+            }
+            #kioskFormCard input:not([type="radio"]):not([type="number"]) {
+                font-size: clamp(1.1rem, 1.8vw, 1.55rem);
+            }
+            #kioskFormCard button[type="submit"] {
+                font-size: clamp(1rem, 1.6vw, 1.4rem);
+                padding-top: 1.15rem;
+                padding-bottom: 1.15rem;
             }
         }
     </style>
@@ -92,10 +131,10 @@ $today = date('Y-m-d');
     </header>
 
     <!-- Main Form Area (Flat Light UI) -->
-    <main class="max-w-4xl mx-auto px-6 py-8 w-full my-auto grid grid-cols-1 md:grid-cols-5 gap-8 items-start">
+    <main id="kioskMain" class="max-w-4xl mx-auto px-6 py-8 w-full my-auto grid grid-cols-1 md:grid-cols-5 gap-8 items-start">
         
         <!-- Left: Input Card (3 cols) -->
-        <div class="md:col-span-3 flat-card rounded-2xl p-8 border-2 border-slate-200">
+        <div id="kioskFormCard" class="md:col-span-3 flat-card rounded-2xl p-8 border-2 border-slate-200">
 
             <!-- Migrant's Brew note -->
             <div class="flex items-center gap-2.5 p-3 rounded-xl flat-brew-badge text-xs font-bold mb-6">
@@ -299,7 +338,7 @@ $today = date('Y-m-d');
         </div>
 
         <!-- Right: Real-time Stats & Recent Feed (2 cols) -->
-        <div class="md:col-span-2 space-y-6">
+        <div id="kioskStatsCard" class="md:col-span-2 space-y-6">
             
             <!-- Quick Daily Counter -->
             <div class="flat-card rounded-2xl p-6 border-2 border-slate-200 flex items-center justify-between">

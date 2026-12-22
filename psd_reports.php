@@ -1,6 +1,6 @@
 <?php
 // psd_reports.php - OWWA Region 1 PACD Monitoring & Statistical Reports for PSD Head
-require_once __DIR__ . '/config/db.php';
+date_default_timezone_set('Asia/Manila');
 
 $today = date('Y-m-d');
 $currentMonth = date('Y-m');

@@ -1,0 +1,12 @@
+# Protect sensitive configuration, environment, SQL, and VCS files from HTTP access
+<FilesMatch "^(\.env(\..*)?|\.git.*|.*\.(sql|bak|log|ini|sh|bat))$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+Options -Indexes

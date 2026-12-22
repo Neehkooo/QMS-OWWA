@@ -3,18 +3,96 @@
 ini_set('display_errors', '0');
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE & ~E_WARNING);
 
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+require_once __DIR__ . '/../config/session.php';
+
+$action = $_GET['action'] ?? $_POST['action'] ?? '';
 
 if (!headers_sent()) {
     header('Content-Type: application/json; charset=utf-8');
 }
 
+// Block state-changing requests that come from another website (CSRF).
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !qms_request_is_same_origin()) {
+    http_response_code(403);
+    echo json_encode(['success' => false, 'message' => 'Blocked: this request came from another website.']);
+    exit;
+}
+
+// Only admin actions use the PHP session. Polling actions (display, staff, guard)
+// must not start a session: the session file lock makes every request from the
+// same browser wait behind the previous one, which caused long timeouts and
+// connection errors when several screens polled at the same time.
+if (str_starts_with($action, 'admin_')) {
+    qms_start_session();
+    if (!in_array($action, ['admin_register', 'admin_login', 'admin_logout'], true)) {
+        session_write_close();
+    }
+}
+
+if (!function_exists('qms_poll_cache_store')) {
+    function qms_poll_cache_store(?string $key, string $body): void {
+        if ($key === null) return;
+        $target = sys_get_temp_dir() . '/qms_poll_' . md5($key) . '.json';
+        $tmp = $target . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, $body) !== false) {
+            @rename($tmp, $target);
+        } else {
+            @unlink($tmp);
+        }
+    }
+}
+
+// Short-lived response cache for read-only polling actions. The database is remote,
+// so this lets several screens share one result instead of each opening a connection.
+// Only one request refreshes an expired entry; other requests get the previous
+// cached body instead of piling up on the database.
+$pollCacheTtl = [
+    'get_display_state' => 3,
+    'get_staff_state'   => 3,
+    'get_audit_reports' => 3,
+    'get_duty_officers' => 15,
+];
+$pollCacheKey = null;
+$pollCacheLock = null;
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST' && isset($pollCacheTtl[$action])) {
+    $cacheParams = $_GET;
+    unset($cacheParams['action']);
+    ksort($cacheParams);
+    $pollCacheKey = $action . '|' . http_build_query($cacheParams);
+
+    $cacheBase = sys_get_temp_dir() . '/qms_poll_' . md5($pollCacheKey);
+    $cacheFile = $cacheBase . '.json';
+    $cacheTtl = $pollCacheTtl[$action];
+
+    if (is_file($cacheFile)) {
+        $cachedBody = @file_get_contents($cacheFile);
+        $cacheAge = microtime(true) - (int)@filemtime($cacheFile);
+        if (is_string($cachedBody) && $cachedBody !== '') {
+            if ($cacheAge < $cacheTtl) {
+                echo $cachedBody;
+                exit;
+            }
+            // Entry expired. Try to become the single refresher; if another
+            // request is already refreshing, serve the slightly old body.
+            $lockHandle = @fopen($cacheBase . '.lock', 'c');
+            if ($lockHandle && @flock($lockHandle, LOCK_EX | LOCK_NB)) {
+                $pollCacheLock = $lockHandle;
+            } elseif ($cacheAge < max(15, $cacheTtl * 5)) {
+                echo $cachedBody;
+                exit;
+            } elseif ($lockHandle) {
+                @fclose($lockHandle);
+            }
+        }
+    }
+}
+
+// Use the shared persistent connection only for read-only requests. State-changing
+// requests get their own connection so transactions never mix.
+define('QMS_DB_USE_PERSISTENT', (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') && !str_starts_with($action, 'admin_'));
+
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../config/GoogleSheetsApi.php';
-
-$action = $_GET['action'] ?? $_POST['action'] ?? '';
 
 // Helper to sanitize inputs
 if (!function_exists('input')) {
@@ -153,7 +231,7 @@ function execute8amDailyReset(PDO $pdo, bool $isManual = false) {
         $pdo->exec("UPDATE counters SET current_queue_id = NULL, duty_officer = NULL, updated_at = NOW()");
 
         // 4. Update settings
-        $upsert = $pdo->prepare("INSERT INTO settings (setting_key, setting_value, updated_at) VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = NOW()");
+        $upsert = $pdo->prepare("INSERT INTO settings (setting_key, setting_value, updated_at) VALUES (?, ?, NOW()) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()");
         $upsert->execute(['last_auto_reset_date', $today]);
         $upsert->execute(['last_auto_reset_time', $now]);
 
@@ -183,6 +261,10 @@ function checkAndExecuteDailyAutoReset(PDO $pdo) {
     try {
         $today = date('Y-m-d');
         $currentTime = date('H:i');
+        $resetFlagFile = sys_get_temp_dir() . '/qms_auto_reset_' . $today . '.flag';
+        if (is_file($resetFlagFile)) {
+            return;
+        }
 
         $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('auto_reset_enabled', 'auto_reset_time', 'last_auto_reset_date')");
         $settings = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
@@ -191,9 +273,17 @@ function checkAndExecuteDailyAutoReset(PDO $pdo) {
         $resetTime = $settings['auto_reset_time'] ?? '08:00';
         $lastResetDate = $settings['last_auto_reset_date'] ?? '';
 
+        if (!$enabled) {
+            @file_put_contents($resetFlagFile, 'disabled');
+            return;
+        }
+
         // If enabled, current time reached reset time, and hasn't run today
-        if ($enabled && $currentTime >= $resetTime && $lastResetDate !== $today) {
-            execute8amDailyReset($pdo, false);
+        if ($currentTime >= $resetTime) {
+            if ($lastResetDate !== $today) {
+                execute8amDailyReset($pdo, false);
+            }
+            @file_put_contents($resetFlagFile, date('c'));
         }
     } catch (Exception $e) {
         // Silently log so regular API call still succeeds
@@ -292,6 +382,107 @@ if (!function_exists('getLaneCallOrder')) {
     }
 }
 
+if (!function_exists('getLaneCallOrders')) {
+    /**
+     * Builds ordered waiting lists for several lanes at once using the same
+     * 2 Priority : 1 Regular rule as getLaneCallOrder(). Fetches all lanes with
+     * one streak query and one waiting query to cut remote database round trips.
+     *
+     * @param string[] $lanes
+     * @return array<string, array<int, array<string, mixed>>>
+     */
+    function getLaneCallOrders(PDO $pdo, array $lanes): array {
+        $lanes = array_values(array_unique(array_map(static fn($l) => ($l === 'CASH') ? 'CASH' : 'PA', $lanes)));
+        $result = [];
+        foreach ($lanes as $lane) {
+            $result[$lane] = [];
+        }
+        if (empty($lanes)) {
+            return $result;
+        }
+
+        $today = date('Y-m-d');
+        $placeholders = implode(',', array_fill(0, count($lanes), '?'));
+
+        // Last 2 'called' events today per lane (newest first) for the streak
+        $evStmt = $pdo->prepare("
+            SELECT service_type, is_priority
+            FROM system_events
+            WHERE event_type = 'called'
+              AND service_type IN ($placeholders)
+              AND created_at >= ?
+            ORDER BY id DESC
+        ");
+        $evStmt->execute(array_merge($lanes, [$today . ' 00:00:00']));
+        $recentByLane = [];
+        foreach ($evStmt->fetchAll(PDO::FETCH_ASSOC) as $ev) {
+            $lane = $ev['service_type'];
+            if (!isset($recentByLane[$lane])) {
+                $recentByLane[$lane] = [];
+            }
+            if (count($recentByLane[$lane]) < 2) {
+                $recentByLane[$lane][] = (int)$ev['is_priority'];
+            }
+        }
+
+        // All waiting tickets for these lanes in one query
+        $qStmt = $pdo->prepare("
+            SELECT id, ticket_num, queue_date, first_name, full_name, contact_num,
+                   gender, ofw_category, service_type, is_priority, priority_type,
+                   priority_note, companion_count, created_at
+            FROM queues
+            WHERE status = 'waiting' AND service_type IN ($placeholders)
+            ORDER BY id ASC
+        ");
+        $qStmt->execute($lanes);
+        $waitingByLane = [];
+        foreach ($qStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $waitingByLane[$row['service_type']][] = $row;
+        }
+
+        foreach ($lanes as $lane) {
+            $streak = 0;
+            foreach ($recentByLane[$lane] ?? [] as $wasPriority) {
+                if ($wasPriority === 1) {
+                    $streak++;
+                } else {
+                    break;
+                }
+            }
+
+            $priorities = [];
+            $regulars = [];
+            foreach ($waitingByLane[$lane] ?? [] as $row) {
+                if ((int)($row['is_priority'] ?? 0) === 1) {
+                    $priorities[] = $row;
+                } else {
+                    $regulars[] = $row;
+                }
+            }
+
+            $ordered = [];
+            $pIdx = 0;
+            $rIdx = 0;
+            $pCount = count($priorities);
+            $rCount = count($regulars);
+
+            while ($pIdx < $pCount || $rIdx < $rCount) {
+                if ($pIdx < $pCount && ($streak < 2 || $rIdx >= $rCount)) {
+                    $ordered[] = $priorities[$pIdx++];
+                    $streak++;
+                } elseif ($rIdx < $rCount) {
+                    $ordered[] = $regulars[$rIdx++];
+                    $streak = 0;
+                }
+            }
+
+            $result[$lane] = $ordered;
+        }
+
+        return $result;
+    }
+}
+
 try {
     // Automatically trigger daily 8:00 AM reset if scheduled
     checkAndExecuteDailyAutoReset($pdo);
@@ -362,6 +553,10 @@ try {
 
             $pdo->beginTransaction();
 
+            // Serialize ticket numbering per date to prevent duplicate ticket_num under concurrent kiosk requests
+            $lockStmt = $pdo->prepare("SELECT pg_advisory_xact_lock(hashtext(?))");
+            $lockStmt->execute(['qms_issue_ticket_' . $today]);
+
             if ($customNum > 0) {
                 $ticketNum = $customNum;
             } else {
@@ -374,9 +569,10 @@ try {
             $insertStmt = $pdo->prepare("
                 INSERT INTO queues (ticket_num, queue_date, first_name, full_name, contact_num, gender, ofw_category, service_type, is_priority, priority_type, priority_note, companion_count, status, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NOW())
+                RETURNING id
             ");
             $insertStmt->execute([$ticketNum, $today, $firstName, $fullName, $contactNum, $gender, $ofwCategory, $serviceType, $isPriority, $priorityType, $priorityNote, $companionCount]);
-            $queueId = $pdo->lastInsertId();
+            $queueId = (int)$insertStmt->fetchColumn();
 
             // Lane waiting count
             $waitCountStmt = $pdo->prepare("SELECT COUNT(*) FROM queues WHERE status = 'waiting' AND service_type = ?");
@@ -465,72 +661,61 @@ try {
         // 2. TV DISPLAY: GET CURRENT NOW SERVING STATE
         // ==========================================
         case 'get_display_state':
-            // Counter 1 Serving
-            $stmt1 = $pdo->prepare("
-                SELECT q.*, c.name as counter_name 
-                FROM counters c
-                LEFT JOIN queues q ON c.current_queue_id = q.id AND q.status = 'serving'
-                WHERE c.id = 1
+            // Counters + latest call event + total served in one round trip
+            $today = date('Y-m-d');
+            $cutoff15s = date('Y-m-d H:i:s', time() - 15);
+            $stateStmt = $pdo->prepare("
+                SELECT
+                    (SELECT json_agg(row_to_json(c)) FROM (
+                        SELECT q.*, c.id AS c_id, c.name AS counter_name
+                        FROM counters c
+                        LEFT JOIN queues q ON c.current_queue_id = q.id AND q.status = 'serving'
+                        WHERE c.id IN (1, 2, 3)
+                        ORDER BY c.id ASC
+                    ) c) AS counters_json,
+                    (SELECT row_to_json(e) FROM (
+                        SELECT id, counter_id, ticket_num, first_name, event_type, service_type, is_priority, priority_type, created_at
+                        FROM system_events
+                        WHERE created_at >= ?
+                        ORDER BY id DESC
+                        LIMIT 1
+                    ) e) AS event_json,
+                    (SELECT COUNT(*) FROM queues WHERE queue_date = ? AND status = 'completed') AS total_served
             ");
-            $stmt1->execute();
-            $counter1 = $stmt1->fetch();
+            $stateStmt->execute([$cutoff15s, $today]);
+            $stateRow = $stateStmt->fetch(PDO::FETCH_ASSOC) ?: [];
 
-            // Counter 2 Serving
-            $stmt2 = $pdo->prepare("
-                SELECT q.*, c.name as counter_name 
-                FROM counters c
-                LEFT JOIN queues q ON c.current_queue_id = q.id AND q.status = 'serving'
-                WHERE c.id = 2
-            ");
-            $stmt2->execute();
-            $counter2 = $stmt2->fetch();
+            $counterRows = json_decode($stateRow['counters_json'] ?? '[]', true) ?: [];
+            $countersById = [];
+            foreach ($counterRows as $cr) {
+                $countersById[(int)$cr['c_id']] = $cr;
+            }
+            $counter1 = $countersById[1] ?? null;
+            $counter2 = $countersById[2] ?? null;
+            $counter3 = $countersById[3] ?? null;
 
-            // Counter 3 Serving (Cash Counter)
-            $stmt3 = $pdo->prepare("
-                SELECT q.*, c.name as counter_name 
-                FROM counters c
-                LEFT JOIN queues q ON c.current_queue_id = q.id AND q.status = 'serving'
-                WHERE c.id = 3
-            ");
-            $stmt3->execute();
-            $counter3 = $stmt3->fetch();
+            $latestEvent = !empty($stateRow['event_json']) ? json_decode($stateRow['event_json'], true) : null;
+            $totalServedToday = (int)($stateRow['total_served'] ?? 0);
 
             // Ordered upcoming lists per lane using the shared 2 Priority : 1 Regular rule
-            $upcomingPa = array_slice(getLaneCallOrder($pdo, 'PA'), 0, 6);
-            $upcomingCash = array_slice(getLaneCallOrder($pdo, 'CASH'), 0, 6);
+            $laneOrders = getLaneCallOrders($pdo, ['PA', 'CASH']);
+            $upcomingPa = array_slice($laneOrders['PA'], 0, 6);
+            $upcomingCash = array_slice($laneOrders['CASH'], 0, 6);
 
             // Latest 5 issued waiting tickets (for Guard Recent Tickets feed)
-            $recStmt = $pdo->prepare("
+            $recStmt = $pdo->query("
                 SELECT id, ticket_num, first_name, full_name, service_type, is_priority, priority_type, priority_note, created_at
                 FROM queues
                 WHERE status = 'waiting'
                 ORDER BY id DESC
                 LIMIT 5
             ");
-            $recStmt->execute();
             $recentWaiting = $recStmt->fetchAll(PDO::FETCH_ASSOC);
 
             // Backward-compatible combined upcoming (PA first then Cash, or interleaved)
             $upcoming = array_slice(array_merge($upcomingPa, $upcomingCash), 0, 6);
 
-            // Latest call event from the last 15 seconds to trigger chime/voice
-            $evStmt = $pdo->prepare("
-                SELECT id, counter_id, ticket_num, first_name, event_type, service_type, is_priority, priority_type, created_at 
-                FROM system_events 
-                WHERE created_at >= (NOW() - INTERVAL 15 SECOND)
-                ORDER BY id DESC 
-                LIMIT 1
-            ");
-            $evStmt->execute();
-            $latestEvent = $evStmt->fetch();
-
-            // Total served today
-            $today = date('Y-m-d');
-            $totStmt = $pdo->prepare("SELECT COUNT(*) FROM queues WHERE queue_date = ? AND status = 'completed'");
-            $totStmt->execute([$today]);
-            $totalServedToday = (int)$totStmt->fetchColumn();
-
-            echo json_encode([
+            $payload = json_encode([
                 'success' => true,
                 'counter1' => $counter1 && $counter1['id'] ? $counter1 : null,
                 'counter2' => $counter2 && $counter2['id'] ? $counter2 : null,
@@ -544,6 +729,8 @@ try {
                 'server_time' => date('h:i:s A'),
                 'server_date' => date('l, F j, Y')
             ]);
+            qms_poll_cache_store($pollCacheKey, $payload);
+            echo $payload;
             break;
 
         // ==========================================
@@ -558,15 +745,11 @@ try {
 
             $lane = getCounterServiceType($counterId);
             $lockName = 'qms_lane_' . $lane;
-            $lockStmt = $pdo->prepare("SELECT GET_LOCK(?, 5)");
-            $lockStmt->execute([$lockName]);
-            if ((int)$lockStmt->fetchColumn() !== 1) {
-                echo json_encode(['success' => false, 'message' => 'Queue is busy. Please try again.']);
-                exit;
-            }
 
             try {
                 $pdo->beginTransaction();
+                $lockStmt = $pdo->prepare("SELECT pg_advisory_xact_lock(hashtext(?))");
+                $lockStmt->execute([$lockName]);
 
                 // Auto-complete any existing ticket currently serving on this counter
                 $completeOld = $pdo->prepare("
@@ -641,7 +824,6 @@ try {
                 if ($pdo->inTransaction()) {
                     $pdo->rollBack();
                 }
-                $pdo->prepare("SELECT RELEASE_LOCK(?)")->execute([$lockName]);
             }
             break;
 
@@ -719,8 +901,19 @@ try {
         // 5b. STAFF: GET SERVICE CATALOG
         // ==========================================
         case 'get_service_catalog':
-            $stmt = $pdo->query("SELECT id, category, service_name, sort_order FROM pacd_service_catalog WHERE is_active = 1 ORDER BY sort_order ASC, id ASC");
-            $all = $stmt->fetchAll();
+            $catCacheFile = sys_get_temp_dir() . '/qms_service_catalog.json';
+            $all = null;
+            if (is_file($catCacheFile) && (time() - filemtime($catCacheFile)) < 300) {
+                $cachedCat = json_decode((string)file_get_contents($catCacheFile), true);
+                if (is_array($cachedCat) && !empty($cachedCat)) {
+                    $all = $cachedCat;
+                }
+            }
+            if ($all === null) {
+                $stmt = $pdo->query("SELECT id, category, service_name, sort_order FROM pacd_service_catalog WHERE is_active = 1 ORDER BY sort_order ASC, id ASC");
+                $all = $stmt->fetchAll();
+                @file_put_contents($catCacheFile, json_encode($all));
+            }
             $grouped = [];
             foreach ($all as $item) {
                 $grouped[$item['category']][] = $item;
@@ -740,8 +933,12 @@ try {
             $queueId = (int)input('queue_id');
             $dutyOfficer = trim(input('duty_officer', 'Duty Officer'));
             $remarks = trim(input('remarks', ''));
-            $gender = in_array(input('gender'), ['Male', 'Female']) ? input('gender') : 'Male';
-            $ofwCategory = in_array(input('ofw_category'), ['Land-Based', 'Sea-Based']) ? input('ofw_category') : 'Land-Based';
+            // Only override demographics when the counter actually sent a value;
+            // otherwise keep what the guard registered for this client.
+            $genderInput = trim((string)input('gender', ''));
+            $gender = in_array($genderInput, ['Male', 'Female'], true) ? $genderInput : null;
+            $ofwCategoryInput = trim((string)input('ofw_category', ''));
+            $ofwCategory = in_array($ofwCategoryInput, ['Land-Based', 'Sea-Based'], true) ? $ofwCategoryInput : null;
             $servicesRaw = input('services', '[]');
             $servicesList = is_array($servicesRaw) ? $servicesRaw : (json_decode($servicesRaw, true) ?: []);
 
@@ -764,8 +961,8 @@ try {
                 UPDATE queues 
                 SET status = 'completed', 
                     completed_at = NOW(),
-                    gender = ?,
-                    ofw_category = ?
+                    gender = COALESCE(?, gender),
+                    ofw_category = COALESCE(?, ofw_category)
                 WHERE id = ?
             ");
             $upq->execute([$gender, $ofwCategory, $queueId]);
@@ -778,6 +975,15 @@ try {
             $qRowStmt = $pdo->prepare("SELECT * FROM queues WHERE id = ?");
             $qRowStmt->execute([$queueId]);
             $qRow = $qRowStmt->fetch();
+
+            // Resolve demographics from the stored client record when not overridden
+            if ($gender === null) {
+                $gender = in_array($qRow['gender'] ?? '', ['Male', 'Female'], true) ? $qRow['gender'] : 'Male';
+            }
+            if ($ofwCategory === null) {
+                $ofwCategory = in_array($qRow['ofw_category'] ?? '', ['Land-Based', 'Sea-Based'], true) ? $qRow['ofw_category'] : 'Land-Based';
+            }
+
             $clientName = $qRow['full_name'] ?? $qRow['first_name'] ?? '';
             $contactNum = $qRow['contact_num'] ?? '';
             $ticketNum = $qRow['ticket_num'] ?? 0;
@@ -820,28 +1026,39 @@ try {
             // 1. Direct OHRIS Service Account sync if available
             $sheetId = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'gsheet_id'")->fetchColumn() ?: '1V3K0RgFG9N-JRrcmwRMy5eLXGaTvw4Cizfj9jH2iLow';
 
-            if (class_exists('GoogleSheetsApi') && GoogleSheetsApi::isConfigured() && !empty($sheetId)) {
-                foreach ($servicesList as $s) {
-                    @GoogleSheetsApi::appendRow($sheetId, 'PACD_LOGS!A:K', [
-                        date('d/m/Y H:i:s'),
-                        $today,
-                        $ticketNum,
-                        $clientName,
-                        $contactNum,
-                        $gender,
-                        $ofwCategory,
-                        $s['service_category'] ?? 'OTHERS',
-                        $s['service_name'] ?? '',
-                        $s['action_type'] ?? 'Inquired',
-                        $dutyOfficer
-                    ]);
-                }
-            }
-
             echo json_encode([
                 'success' => true, 
                 'message' => 'Transaction completed and ' . count($servicesList) . ' service(s) recorded successfully.'
             ]);
+
+            if (function_exists('fastcgi_finish_request')) {
+                fastcgi_finish_request();
+            }
+
+            if (class_exists('GoogleSheetsApi') && GoogleSheetsApi::isConfigured() && !empty($sheetId)) {
+                foreach ($servicesList as $s) {
+                    try {
+                        $ok = GoogleSheetsApi::appendRow($sheetId, 'PACD_LOGS!A:K', [
+                            date('d/m/Y H:i:s'),
+                            $today,
+                            $ticketNum,
+                            $clientName,
+                            $contactNum,
+                            $gender,
+                            $ofwCategory,
+                            $s['service_category'] ?? 'OTHERS',
+                            $s['service_name'] ?? '',
+                            $s['action_type'] ?? 'Inquired',
+                            $dutyOfficer
+                        ]);
+                        if (!$ok) {
+                            error_log('QMS GoogleSheetsApi::appendRow failed for queue_id=' . $queueId);
+                        }
+                    } catch (Throwable $gsErr) {
+                        error_log('QMS GoogleSheetsApi error: ' . $gsErr->getMessage());
+                    }
+                }
+            }
             break;
 
         // ==========================================
@@ -857,9 +1074,20 @@ try {
             $dateFrom = $range['from'];
             $dateTo = $range['to'];
 
-            // 1. Fetch official catalog
-            $catStmt = $pdo->query("SELECT id, category, service_name, sort_order FROM pacd_service_catalog WHERE is_active = 1 ORDER BY sort_order ASC, id ASC");
-            $catalog = $catStmt->fetchAll();
+            // 1. Fetch official catalog (cached locally for 5 minutes since catalog is static)
+            $catCacheFile = sys_get_temp_dir() . '/qms_service_catalog.json';
+            $catalog = null;
+            if (is_file($catCacheFile) && (time() - filemtime($catCacheFile)) < 300) {
+                $cachedCat = json_decode((string)file_get_contents($catCacheFile), true);
+                if (is_array($cachedCat) && !empty($cachedCat)) {
+                    $catalog = $cachedCat;
+                }
+            }
+            if ($catalog === null) {
+                $catStmt = $pdo->query("SELECT id, category, service_name, sort_order FROM pacd_service_catalog WHERE is_active = 1 ORDER BY sort_order ASC, id ASC");
+                $catalog = $catStmt->fetchAll();
+                @file_put_contents($catCacheFile, json_encode($catalog));
+            }
 
             // 2. Fetch service records aggregated for the period
             $aggStmt = $pdo->prepare("
@@ -1016,15 +1244,20 @@ try {
                 $grandTotal['total_services'] += $catData['subtotal']['total_services'];
             }
 
-            // Unique clients served count
-            $cliStmt = $pdo->prepare("SELECT COUNT(DISTINCT queue_id) FROM pacd_client_services WHERE service_date BETWEEN ? AND ?");
-            $cliStmt->execute([$dateFrom, $dateTo]);
-            $uniqueClients = (int)$cliStmt->fetchColumn();
-
-            // Duty officers active
-            $offStmt = $pdo->prepare("SELECT DISTINCT duty_officer FROM pacd_client_services WHERE service_date BETWEEN ? AND ? AND duty_officer IS NOT NULL AND duty_officer != ''");
-            $offStmt->execute([$dateFrom, $dateTo]);
-            $dutyOfficers = $offStmt->fetchAll(PDO::FETCH_COLUMN);
+            // Unique clients served count & active duty officers in a single query
+            $metaStmt = $pdo->prepare("
+                SELECT
+                    COUNT(DISTINCT queue_id) AS unique_clients,
+                    STRING_AGG(DISTINCT NULLIF(TRIM(duty_officer), ''), '|||') AS duty_officers_list
+                FROM pacd_client_services
+                WHERE service_date BETWEEN ? AND ?
+            ");
+            $metaStmt->execute([$dateFrom, $dateTo]);
+            $metaRow = $metaStmt->fetch();
+            $uniqueClients = (int)($metaRow['unique_clients'] ?? 0);
+            $dutyOfficers = !empty($metaRow['duty_officers_list'])
+                ? array_values(array_filter(explode('|||', $metaRow['duty_officers_list'])))
+                : [];
 
             echo json_encode([
                 'success' => true,
@@ -1159,9 +1392,9 @@ try {
 
             if (!empty($sheetId)) {
                 $stmt = $pdo->prepare("
-                    INSERT INTO settings (setting_key, setting_value) 
-                    VALUES ('gsheet_id', ?) 
-                    ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)
+                    INSERT INTO settings (setting_key, setting_value, updated_at) 
+                    VALUES ('gsheet_id', ?, NOW()) 
+                    ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
                 ");
                 $stmt->execute([$sheetId]);
             }
@@ -1237,8 +1470,9 @@ try {
                 $stmt = $pdo->prepare("UPDATE counters SET duty_officer = ? WHERE id = ?");
                 $stmt->execute([$officerName, $counterId]);
                 try {
-                    $insDo = $pdo->prepare("INSERT IGNORE INTO duty_officers (name) VALUES (?)");
+                    $insDo = $pdo->prepare("INSERT INTO duty_officers (name) VALUES (?) ON CONFLICT (name) DO NOTHING");
                     $insDo->execute([$officerName]);
+                    @unlink(sys_get_temp_dir() . '/qms_duty_officers.json');
                 } catch (Exception $e) {}
                 echo json_encode(['success' => true, 'duty_officer' => $officerName]);
             } else {
@@ -1260,11 +1494,13 @@ try {
                 $counters = $pdo->query("SELECT id, name, duty_officer FROM counters ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
             } catch (Exception $e) {}
 
-            echo json_encode([
+            $payload = json_encode([
                 'success' => true,
                 'officers' => $officers,
                 'counters' => $counters
             ]);
+            qms_poll_cache_store($pollCacheKey, $payload);
+            echo $payload;
             break;
 
         // ==========================================
@@ -1294,42 +1530,41 @@ try {
             $today = date('Y-m-d');
             $lane = getCounterServiceType($counterId);
 
-            $cntrStmt = $pdo->prepare("SELECT duty_officer FROM counters WHERE id = ?");
-            $cntrStmt->execute([$counterId]);
-            $counterOfficer = $cntrStmt->fetchColumn() ?: '';
-
-            // Current serving
+            // Fetch counter duty officer + current serving ticket in a single query
             $curStmt = $pdo->prepare("
-                SELECT * FROM queues 
-                WHERE counter_id = ? AND status = 'serving' 
+                SELECT c.duty_officer AS counter_duty_officer, q.*
+                FROM counters c
+                LEFT JOIN queues q ON q.counter_id = c.id AND q.status = 'serving'
+                WHERE c.id = ?
                 LIMIT 1
             ");
             $curStmt->execute([$counterId]);
-            $current = $curStmt->fetch();
+            $curRow = $curStmt->fetch(PDO::FETCH_ASSOC);
+            $counterOfficer = $curRow['counter_duty_officer'] ?? '';
+            $current = ($curRow && !empty($curRow['id'])) ? $curRow : null;
+            if ($current) {
+                unset($current['counter_duty_officer']);
+            }
 
             // Ordered waiting list strictly for THIS counter's lane using 2 Priority : 1 Regular
             $orderedWaiting = getLaneCallOrder($pdo, $lane);
             $totalWaiting = count($orderedWaiting);
             $nextList = array_slice($orderedWaiting, 0, 8);
 
-            // Total served today by THIS counter
+            // Total served today & average service duration in a single query
             $srvStmt = $pdo->prepare("
-                SELECT COUNT(*) FROM queues 
+                SELECT
+                    COUNT(*) AS served_today,
+                    AVG(CASE WHEN called_at IS NOT NULL AND completed_at IS NOT NULL THEN EXTRACT(EPOCH FROM (completed_at - called_at)) ELSE NULL END) AS avg_seconds
+                FROM queues
                 WHERE queue_date = ? AND counter_id = ? AND status = 'completed'
             ");
             $srvStmt->execute([$today, $counterId]);
-            $servedToday = (int)$srvStmt->fetchColumn();
+            $srvRow = $srvStmt->fetch(PDO::FETCH_ASSOC);
+            $servedToday = (int)($srvRow['served_today'] ?? 0);
+            $avgSecs = (float)($srvRow['avg_seconds'] ?? 0);
 
-            // Average service duration in minutes for this counter today
-            $avgStmt = $pdo->prepare("
-                SELECT AVG(TIMESTAMPDIFF(SECOND, called_at, completed_at)) as avg_seconds
-                FROM queues
-                WHERE queue_date = ? AND counter_id = ? AND status = 'completed' AND called_at IS NOT NULL AND completed_at IS NOT NULL
-            ");
-            $avgStmt->execute([$today, $counterId]);
-            $avgSecs = (float)$avgStmt->fetchColumn();
-
-            echo json_encode([
+            $payload = json_encode([
                 'success' => true,
                 'counter_id' => $counterId,
                 'lane' => $lane,
@@ -1340,6 +1575,8 @@ try {
                 'served_today' => $servedToday,
                 'avg_service_mins' => $avgSecs ? round($avgSecs / 60, 1) : 0
             ]);
+            qms_poll_cache_store($pollCacheKey, $payload);
+            echo $payload;
             break;
 
         // ==========================================
@@ -1361,9 +1598,9 @@ try {
                     SUM(CASE WHEN status = 'completed' AND counter_id = 3 THEN 1 ELSE 0 END) as counter3_completed,
                     SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as total_cancelled,
                     SUM(CASE WHEN status = 'waiting' THEN 1 ELSE 0 END) as total_waiting,
-                    AVG(CASE WHEN called_at IS NOT NULL THEN TIMESTAMPDIFF(SECOND, created_at, called_at) ELSE NULL END) as avg_wait_seconds,
+                    AVG(CASE WHEN called_at IS NOT NULL THEN EXTRACT(EPOCH FROM (called_at - created_at)) ELSE NULL END) as avg_wait_seconds,
                     AVG(CASE WHEN status = 'completed' AND called_at IS NOT NULL AND completed_at IS NOT NULL 
-                             THEN TIMESTAMPDIFF(SECOND, called_at, completed_at) ELSE NULL END) as avg_serve_seconds
+                             THEN EXTRACT(EPOCH FROM (completed_at - called_at)) ELSE NULL END) as avg_serve_seconds
                 FROM queues
                 WHERE queue_date BETWEEN ? AND ?
             ";
@@ -1425,7 +1662,7 @@ try {
                 ];
             }, $logs);
 
-            echo json_encode([
+            $payload = json_encode([
                 'success' => true,
                 'stats' => [
                     'total_queued' => (int)($stats['total_queued'] ?? 0),
@@ -1440,6 +1677,8 @@ try {
                 ],
                 'logs' => $formattedLogs
             ]);
+            qms_poll_cache_store($pollCacheKey, $payload);
+            echo $payload;
             break;
 
         // ==========================================
@@ -1557,10 +1796,11 @@ try {
             }
 
             $hash = password_hash($password, PASSWORD_DEFAULT);
-            $ins = $pdo->prepare("INSERT INTO admin_users (username, password_hash, full_name, created_at, last_login) VALUES (?, ?, ?, NOW(), NOW())");
+            $ins = $pdo->prepare("INSERT INTO admin_users (username, password_hash, full_name, created_at, last_login) VALUES (?, ?, ?, NOW(), NOW()) RETURNING id");
             $ins->execute([$username, $hash, $fullName]);
-            $newId = (int)$pdo->lastInsertId();
+            $newId = (int)$ins->fetchColumn();
 
+            session_regenerate_id(true);
             $_SESSION['admin_logged_in'] = true;
             $_SESSION['admin_id'] = $newId;
             $_SESSION['admin_user'] = $username;
@@ -1574,6 +1814,16 @@ try {
             break;
 
         case 'admin_login':
+            // Slow down password guessing: after 5 wrong tries wait 60 seconds.
+            $lockUntil = (int)($_SESSION['admin_login_lock'] ?? 0);
+            if ($lockUntil > time()) {
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Too many failed attempts. Please wait ' . ($lockUntil - time()) . ' seconds and try again.'
+                ]);
+                break;
+            }
+
             $username = trim(input('username'));
             $password = trim(input('password'));
 
@@ -1590,6 +1840,8 @@ try {
                 $upd = $pdo->prepare("UPDATE admin_users SET last_login = NOW() WHERE id = ?");
                 $upd->execute([$user['id']]);
 
+                unset($_SESSION['admin_login_fails'], $_SESSION['admin_login_lock']);
+                session_regenerate_id(true);
                 $_SESSION['admin_logged_in'] = true;
                 $_SESSION['admin_id'] = $user['id'];
                 $_SESSION['admin_user'] = $user['username'];
@@ -1601,6 +1853,13 @@ try {
                     'admin_name' => $user['full_name']
                 ]);
             } else {
+                $fails = (int)($_SESSION['admin_login_fails'] ?? 0) + 1;
+                if ($fails >= 5) {
+                    $_SESSION['admin_login_lock'] = time() + 60;
+                    $fails = 0;
+                }
+                $_SESSION['admin_login_fails'] = $fails;
+                usleep(300000);
                 echo json_encode(['success' => false, 'message' => 'Invalid username or password.']);
             }
             break;
@@ -1729,9 +1988,9 @@ try {
 
             $pdo->beginTransaction();
             $pdo->exec("DELETE FROM pacd_client_services");
-            $pdo->exec("ALTER TABLE pacd_client_services AUTO_INCREMENT = 1");
+            $pdo->exec("ALTER SEQUENCE pacd_client_services_id_seq RESTART WITH 1");
             $pdo->exec("DELETE FROM queues");
-            $pdo->exec("ALTER TABLE queues AUTO_INCREMENT = 1");
+            $pdo->exec("ALTER SEQUENCE queues_id_seq RESTART WITH 1");
             $pdo->exec("UPDATE counters SET current_queue_id = NULL, duty_officer = NULL");
             $pdo->exec("DELETE FROM system_events");
             $pdo->exec("INSERT INTO system_events (counter_id, ticket_num, first_name, event_type, created_at) VALUES (0, 0, 'FACTORY_WIPE', 'reset', NOW())");
@@ -1770,8 +2029,9 @@ try {
                 $stmt->execute([!empty($officerName) ? $officerName : null, $counterId]);
                 if (!empty($officerName)) {
                     try {
-                        $ins = $pdo->prepare("INSERT IGNORE INTO duty_officers (name) VALUES (?)");
+                        $ins = $pdo->prepare("INSERT INTO duty_officers (name) VALUES (?) ON CONFLICT (name) DO NOTHING");
                         $ins->execute([$officerName]);
+                        @unlink(sys_get_temp_dir() . '/qms_duty_officers.json');
                     } catch (Exception $e) {}
                 }
                 echo json_encode(['success' => true, 'message' => "Station duty officer updated successfully."]);
@@ -1804,13 +2064,270 @@ try {
             $enabled = input('auto_reset_enabled') === '1' ? '1' : '0';
             $resetTime = input('auto_reset_time', '08:00');
 
-            $upsert = $pdo->prepare("INSERT INTO settings (setting_key, setting_value, updated_at) VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = NOW()");
+            $upsert = $pdo->prepare("INSERT INTO settings (setting_key, setting_value, updated_at) VALUES (?, ?, NOW()) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()");
             $upsert->execute(['auto_reset_enabled', $enabled]);
             $upsert->execute(['auto_reset_time', $resetTime]);
 
             echo json_encode([
                 'success' => true,
                 'message' => 'Auto-reset configuration updated successfully.'
+            ]);
+            break;
+
+        // ==========================================
+        // BACKUP & RESTORE (Admin Panel)
+        // ==========================================
+        case 'admin_backup_download':
+            if (empty($_SESSION['admin_logged_in'])) {
+                http_response_code(401);
+                echo json_encode(['success' => false, 'message' => 'Unauthorized. Please log in as administrator.']);
+                break;
+            }
+
+            // Tables captured by a backup. Administrator logins are intentionally excluded
+            // so a downloaded backup never contains password hashes.
+            $backupTables = ['queues', 'pacd_client_services', 'pacd_service_catalog', 'settings', 'counters', 'system_events', 'duty_officers'];
+
+            $payload = [
+                'format'     => 'owwa_qms_backup',
+                'version'    => 1,
+                'database'   => 'qms_db',
+                'generated_at' => date('Y-m-d H:i:s'),
+                'generated_by' => $_SESSION['admin_user'] ?? 'admin',
+                'row_counts' => [],
+                'tables'     => []
+            ];
+
+            foreach ($backupTables as $tbl) {
+                $rows = $pdo->query("SELECT * FROM \"$tbl\"")->fetchAll(PDO::FETCH_ASSOC);
+                $payload['tables'][$tbl] = $rows;
+                $payload['row_counts'][$tbl] = count($rows);
+            }
+
+            $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($json === false) {
+                http_response_code(500);
+                echo json_encode(['success' => false, 'message' => 'Could not encode the backup file: ' . json_last_error_msg()]);
+                break;
+            }
+
+            $filename = 'qms_backup_' . date('Ymd_His') . '.json';
+            $body = $json;
+            if (function_exists('gzencode')) {
+                $gz = gzencode($json, 9);
+                if ($gz !== false) {
+                    $body = $gz;
+                    $filename .= '.gz';
+                }
+            }
+
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+            header('Content-Type: application/json; charset=utf-8');
+            header('Content-Disposition: attachment; filename="' . $filename . '"');
+            header('Content-Length: ' . strlen($body));
+            header('Cache-Control: no-store, no-cache, must-revalidate');
+            header('Pragma: no-cache');
+            echo $body;
+            exit;
+
+        case 'admin_restore_backup':
+            if (empty($_SESSION['admin_logged_in'])) {
+                http_response_code(401);
+                echo json_encode(['success' => false, 'message' => 'Unauthorized. Please log in as administrator.']);
+                break;
+            }
+
+            $password = trim(input('password'));
+            if (empty($password)) {
+                echo json_encode(['success' => false, 'message' => 'Admin password confirmation is required to restore a backup.']);
+                break;
+            }
+
+            $adminId = $_SESSION['admin_id'] ?? 0;
+            $chk = $pdo->prepare("SELECT password_hash FROM admin_users WHERE id = ?");
+            $chk->execute([$adminId]);
+            $hash = $chk->fetchColumn();
+            if (!$hash || !password_verify($password, $hash)) {
+                echo json_encode(['success' => false, 'message' => 'Incorrect password! Restore aborted.']);
+                break;
+            }
+
+            if (!isset($_FILES['backup_file'])) {
+                echo json_encode(['success' => false, 'message' => 'Please choose a backup file to restore.']);
+                break;
+            }
+
+            $upload = $_FILES['backup_file'];
+            if (!empty($upload['error'])) {
+                $errMessages = [
+                    UPLOAD_ERR_INI_SIZE   => 'The backup file is larger than the server upload limit. Raise upload_max_filesize / post_max_size in php.ini, or restore a smaller backup.',
+                    UPLOAD_ERR_FORM_SIZE  => 'The backup file is larger than the form upload limit.',
+                    UPLOAD_ERR_PARTIAL    => 'The backup file was only partially uploaded. Please try again.',
+                    UPLOAD_ERR_NO_FILE    => 'Please choose a backup file to restore.',
+                    UPLOAD_ERR_NO_TMP_DIR => 'The server has no temporary folder for uploads.',
+                    UPLOAD_ERR_CANT_WRITE => 'The server could not write the uploaded file to disk.',
+                ];
+                echo json_encode(['success' => false, 'message' => $errMessages[$upload['error']] ?? 'The backup file could not be uploaded (error code ' . (int)$upload['error'] . ').']);
+                break;
+            }
+
+            if (!is_uploaded_file($upload['tmp_name'])) {
+                echo json_encode(['success' => false, 'message' => 'Invalid backup upload.']);
+                break;
+            }
+
+            $raw = file_get_contents($upload['tmp_name']);
+            if ($raw === false || $raw === '') {
+                echo json_encode(['success' => false, 'message' => 'The backup file is empty.']);
+                break;
+            }
+
+            // Transparently accept gzip-compressed backups (.json.gz)
+            if (strlen($raw) > 2 && substr($raw, 0, 2) === "\x1f\x8b") {
+                if (!function_exists('gzdecode')) {
+                    echo json_encode(['success' => false, 'message' => 'This server cannot decompress .gz backups. Please restore an uncompressed .json backup instead.']);
+                    break;
+                }
+                $inflated = @gzdecode($raw);
+                if ($inflated === false) {
+                    echo json_encode(['success' => false, 'message' => 'The compressed backup file appears to be corrupted.']);
+                    break;
+                }
+                $raw = $inflated;
+            }
+
+            $data = json_decode($raw, true);
+            if (!is_array($data)) {
+                echo json_encode(['success' => false, 'message' => 'This file is not a valid QMS backup (unreadable JSON).']);
+                break;
+            }
+            if (($data['format'] ?? '') !== 'owwa_qms_backup') {
+                echo json_encode(['success' => false, 'message' => 'This file is not an OWWA QMS backup file.']);
+                break;
+            }
+            if (!isset($data['tables']) || !is_array($data['tables']) || empty($data['tables'])) {
+                echo json_encode(['success' => false, 'message' => 'This backup file contains no data tables.']);
+                break;
+            }
+
+            $restoreTables = ['queues', 'pacd_client_services', 'pacd_service_catalog', 'settings', 'counters', 'system_events', 'duty_officers'];
+            foreach ($data['tables'] as $tbl => $rows) {
+                if (!in_array($tbl, $restoreTables, true)) {
+                    echo json_encode(['success' => false, 'message' => 'Backup contains an unexpected table ("' . $tbl . '"). Restore aborted.']);
+                    break 2;
+                }
+                if (!is_array($rows)) {
+                    echo json_encode(['success' => false, 'message' => 'Backup table "' . $tbl . '" is malformed. Restore aborted.']);
+                    break 2;
+                }
+                foreach ($rows as $row) {
+                    if (!is_array($row)) {
+                        echo json_encode(['success' => false, 'message' => 'Backup table "' . $tbl . '" contains an invalid row. Restore aborted.']);
+                        break 3;
+                    }
+                }
+            }
+
+            $restored = [];
+            $totalRows = 0;
+
+            try {
+                $pdo->beginTransaction();
+
+                foreach ($restoreTables as $tbl) {
+                    if (!array_key_exists($tbl, $data['tables'])) {
+                        continue;
+                    }
+
+                    $rows = $data['tables'][$tbl];
+
+                    // Only columns that really exist on this server are restored
+                    $colStmt = $pdo->prepare("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ? ORDER BY ordinal_position");
+                    $colStmt->execute([$tbl]);
+                    $tableCols = $colStmt->fetchAll(PDO::FETCH_COLUMN);
+                    $rowKeys = [];
+                    foreach ($rows as $row) {
+                        foreach (array_keys($row) as $k) {
+                            $rowKeys[$k] = true;
+                        }
+                    }
+                    $cols = [];
+                    foreach ($tableCols as $col) {
+                        if (isset($rowKeys[$col])) {
+                            $cols[] = $col;
+                        }
+                    }
+
+                    $pdo->exec("DELETE FROM \"$tbl\"");
+
+                    if (!empty($rows)) {
+                        if (empty($cols)) {
+                            throw new Exception('Backup table "' . $tbl . '" does not match this database structure. Restore aborted.');
+                        }
+
+                        $colList = '"' . implode('", "', $cols) . '"';
+                        $placeholders = '(' . implode(', ', array_fill(0, count($cols), '?')) . ')';
+
+                        foreach (array_chunk($rows, 100) as $chunk) {
+                            $values = [];
+                            foreach ($chunk as $row) {
+                                foreach ($cols as $col) {
+                                    $val = $row[$col] ?? null;
+                                    if (!is_scalar($val) && $val !== null) {
+                                        $val = json_encode($val);
+                                    }
+                                    $values[] = $val;
+                                }
+                            }
+                            $sql = "INSERT INTO \"$tbl\" ($colList) VALUES " . implode(', ', array_fill(0, count($chunk), $placeholders));
+                            $ins = $pdo->prepare($sql);
+                            $ins->execute($values);
+                        }
+                    }
+
+                    $restored[$tbl] = count($rows);
+                    $totalRows += count($rows);
+                }
+
+                $pdo->commit();
+            } catch (Exception $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                echo json_encode(['success' => false, 'message' => 'Restore failed and was rolled back: ' . $e->getMessage()]);
+                break;
+            }
+
+            // Sync PostgreSQL serial sequences after restore
+            foreach (array_keys($restored) as $tbl) {
+                try {
+                    $seqStmt = $pdo->prepare("SELECT pg_get_serial_sequence(?, 'id')");
+                    $seqStmt->execute([$tbl]);
+                    $seqName = $seqStmt->fetchColumn();
+                    if ($seqName) {
+                        $maxId = (int)$pdo->query("SELECT COALESCE(MAX(id), 0) FROM \"$tbl\"")->fetchColumn();
+                        if ($maxId > 0) {
+                            $pdo->prepare("SELECT setval(?, ?, true)")->execute([$seqName, $maxId]);
+                        } else {
+                            $pdo->prepare("SELECT setval(?, 1, false)")->execute([$seqName]);
+                        }
+                    }
+                } catch (Exception $e) {
+                    // Non-fatal: numbering continues from the previous position
+                }
+            }
+
+            $parts = [];
+            foreach ($restored as $tbl => $count) {
+                $parts[] = $tbl . ' (' . $count . ') ';
+            }
+
+            echo json_encode([
+                'success' => true,
+                'message' => 'Backup restored successfully — ' . $totalRows . ' rows reloaded: ' . rtrim(implode(', ', $parts)) . '. Administrator logins were left untouched.',
+                'restored' => $restored
             ]);
             break;
 
@@ -1824,4 +2341,11 @@ try {
 } catch (Exception $e) {
     http_response_code(500);
     echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+}
+
+// Any state-changing request made the cached poll responses stale.
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    foreach (glob(sys_get_temp_dir() . '/qms_poll_*.json') ?: [] as $cacheFile) {
+        @unlink($cacheFile);
+    }
 }

@@ -14,10 +14,20 @@ $cStmt = $pdo->prepare("SELECT duty_officer FROM counters WHERE id = ?");
 $cStmt->execute([$counterId]);
 $serverOfficerName = $cStmt->fetchColumn() ?: '';
 
-// Fetch all duty officers for dropdown / datalist
+// Fetch all duty officers for dropdown / datalist (cached 5 mins)
 $officersList = [];
 try {
-    $officersList = $pdo->query("SELECT id, name, designation FROM duty_officers WHERE is_active = 1 ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
+    $doCacheFile = sys_get_temp_dir() . '/qms_duty_officers.json';
+    if (is_file($doCacheFile) && (time() - filemtime($doCacheFile)) < 300) {
+        $cachedDo = json_decode((string)file_get_contents($doCacheFile), true);
+        if (is_array($cachedDo)) {
+            $officersList = $cachedDo;
+        }
+    }
+    if (empty($officersList)) {
+        $officersList = $pdo->query("SELECT id, name, designation FROM duty_officers WHERE is_active = 1 ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
+        @file_put_contents($doCacheFile, json_encode($officersList));
+    }
 } catch (Exception $e) {}
 
 $counterThemes = [
@@ -520,7 +530,7 @@ $counterTheme = $counterThemes[$counterId];
                 document.getElementById('serviceTimer').textContent = '00:00';
                 return;
             }
-            serviceStartTime = new Date(calledAtStr.replace(/-/g, '/')).getTime();
+            serviceStartTime = new Date(calledAtStr.split('.')[0].replace(/-/g, '/')).getTime();
 
             function tick() {
                 const now = new Date().getTime();
@@ -539,7 +549,10 @@ $counterTheme = $counterThemes[$counterId];
             document.getElementById('serviceTimer').textContent = '00:00';
         }
 
+        let isFetchingStaff = false;
         async function fetchStaffState() {
+            if (isFetchingStaff) return;
+            isFetchingStaff = true;
             try {
                 const res = await fetch(`api/queue.php?action=get_staff_state&counter_id=${COUNTER_ID}`);
                 const data = await res.json();
@@ -548,6 +561,8 @@ $counterTheme = $counterThemes[$counterId];
                 }
             } catch (err) {
                 console.error('Fetch error:', err);
+            } finally {
+                isFetchingStaff = false;
             }
         }
 
@@ -981,7 +996,7 @@ $counterTheme = $counterThemes[$counterId];
                     alert(json.message || 'Error saving services.');
                 }
             } catch (err) {
-                alert('Connection error');
+                alert('Connection error: ' + (err?.message || 'Please check network and try again.'));
             } finally {
                 btn.disabled = false;
                 btn.classList.remove('opacity-50');
@@ -1003,7 +1018,7 @@ $counterTheme = $counterThemes[$counterId];
                     fetchStaffState();
                 }
             } catch (err) {
-                alert('Connection error');
+                alert('Connection error: ' + (err?.message || 'Please check network and try again.'));
             }
         }
 
@@ -1032,7 +1047,7 @@ $counterTheme = $counterThemes[$counterId];
                     alert(json.message);
                 }
             } catch (err) {
-                alert('Connection error');
+                alert('Connection error: ' + (err?.message || 'Please check network and try again.'));
             } finally {
                 btn.disabled = false;
                 btn.classList.remove('opacity-50');
@@ -1058,7 +1073,7 @@ $counterTheme = $counterThemes[$counterId];
                     alert(json.message);
                 }
             } catch (err) {
-                alert('Connection error');
+                alert('Connection error: ' + (err?.message || 'Please check network and try again.'));
             }
         }
 
@@ -1075,7 +1090,7 @@ $counterTheme = $counterThemes[$counterId];
                     fetchStaffState();
                 }
             } catch (err) {
-                alert('Connection error');
+                alert('Connection error: ' + (err?.message || 'Please check network and try again.'));
             }
         }
 
@@ -1114,7 +1129,7 @@ $counterTheme = $counterThemes[$counterId];
 
         loadServiceCatalog();
         fetchStaffState();
-        setInterval(fetchStaffState, 1500);
+        setInterval(fetchStaffState, 2500);
     </script>
 </body>
 </html>

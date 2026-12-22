@@ -3,6 +3,7 @@
 
 # Secrets
 config/google-service-account.json
+config/db.local.php
 *.env
 *.key
 *.pem

@@ -1,9 +1,11 @@
 <?php
 // admin.php - OWWA PACD Administrative Console & System Reset (English Flat UI)
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
-require_once __DIR__ . '/config/db.php';
+date_default_timezone_set('Asia/Manila');
+require_once __DIR__ . '/config/session.php';
+qms_start_session();
+// This page does not read or write session data itself (the API handles that),
+// so release the session lock before the page starts loading data.
+session_write_close();
 
 $today = date('Y-m-d');
 ?>
@@ -440,6 +442,107 @@ $today = date('Y-m-d');
                                 <span>💥</span>
                                 <span>Factory Reset All Data</span>
                             </button>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Backup & Restore Section -->
+            <div class="space-y-4">
+                <div class="border-b border-slate-200 pb-2">
+                    <h3 class="text-lg font-black text-slate-900 flex items-center gap-2">
+                        <span>💾</span>
+                        <span>Backup &amp; Restore</span>
+                    </h3>
+                    <p class="text-xs text-slate-500 font-medium">
+                        Save a complete copy of the QMS database, or reload one from a previously saved file.
+                    </p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+
+                    <!-- Card: Download Backup -->
+                    <div class="bg-white rounded-3xl border-2 border-emerald-300 p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition">
+                        <div>
+                            <div class="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-2xl flex items-center justify-center font-black mb-4">
+                                ⬇️
+                            </div>
+                            <h4 class="text-base font-black text-slate-900">Download System Backup</h4>
+                            <p class="text-xs text-slate-600 leading-relaxed mt-2">
+                                Downloads a single file containing <b>all queue tickets</b>, <b>PACD client service logs</b>, the 34-program catalog, system settings, counter assignments, duty officers and system events.
+                            </p>
+                            <p class="text-[11px] text-slate-500 font-medium mt-2">
+                                Administrator logins and passwords are <b>not</b> included in the file.
+                            </p>
+                        </div>
+                        <div class="mt-6 pt-4 border-t border-slate-100">
+                            <button
+                                onclick="downloadBackup()"
+                                id="btnDownloadBackup"
+                                class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-1.5"
+                            >
+                                <span>💾</span>
+                                <span>Download Backup File</span>
+                            </button>
+                            <p id="lastBackupInfo" class="text-[11px] text-slate-400 font-medium mt-2 text-center">
+                                No backup downloaded in this session yet
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Card: Restore Backup -->
+                    <div class="bg-white rounded-3xl border-2 border-slate-300 p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition">
+                        <div>
+                            <div class="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-300 text-slate-700 text-2xl flex items-center justify-center font-black mb-4">
+                                📂
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <h4 class="text-base font-black text-slate-900">Restore From Backup</h4>
+                                <span class="text-[9px] font-black uppercase tracking-wider bg-amber-500 text-white px-2 py-0.5 rounded">Overwrites</span>
+                            </div>
+                            <p class="text-xs text-slate-600 leading-relaxed mt-2">
+                                Replaces the current queue tickets, service logs, catalog, settings, counters and duty officers with the contents of a saved backup file (<b>.json</b> or <b>.json.gz</b>).
+                            </p>
+
+                            <div class="mt-4 space-y-3">
+                                <div>
+                                    <label class="block text-xs font-black uppercase text-slate-700 mb-1">
+                                        Backup File <span class="text-red-500">*</span>
+                                    </label>
+                                    <input
+                                        type="file"
+                                        id="restoreFile"
+                                        accept=".json,.gz,application/json,application/gzip"
+                                        class="w-full text-xs font-semibold border-2 border-slate-300 rounded-xl px-3 py-2 bg-slate-50 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-700 file:text-white file:text-xs file:font-bold file:cursor-pointer focus:border-blue-700 focus:outline-none"
+                                    >
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-black uppercase text-slate-700 mb-1">
+                                        Confirm Admin Password <span class="text-red-500">*</span>
+                                    </label>
+                                    <input
+                                        type="password"
+                                        id="restorePassword"
+                                        placeholder="Enter your administrator password"
+                                        autocomplete="current-password"
+                                        class="w-full text-sm font-bold border-2 border-slate-300 rounded-xl px-3.5 py-2.5 focus:border-blue-700 focus:outline-none"
+                                    >
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mt-6 pt-4 border-t border-slate-100">
+                            <button
+                                onclick="restoreBackup()"
+                                id="btnRestoreBackup"
+                                class="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-1.5"
+                            >
+                                <span>📂</span>
+                                <span>Restore From Backup</span>
+                            </button>
+                            <p class="text-[11px] text-slate-400 font-medium mt-2 text-center">
+                                Tip: if a large backup is rejected, raise upload_max_filesize in php.ini.
+                            </p>
                         </div>
                     </div>
 
@@ -927,6 +1030,75 @@ $today = date('Y-m-d');
             } finally {
                 btn.disabled = false;
                 btn.innerHTML = '<span>💥</span><span>Confirm Wipe & Reset</span>';
+            }
+        }
+
+        function downloadBackup() {
+            const btn = document.getElementById('btnDownloadBackup');
+            const label = document.getElementById('lastBackupInfo');
+
+            btn.disabled = true;
+            btn.innerHTML = '<span>⏳</span><span>Preparing backup...</span>';
+
+            window.location.href = 'api/queue.php?action=admin_backup_download';
+
+            setTimeout(() => {
+                btn.disabled = false;
+                btn.innerHTML = '<span>💾</span><span>Download Backup File</span>';
+                if (label) {
+                    label.textContent = 'Last backup requested: ' + new Date().toLocaleString();
+                }
+            }, 2500);
+        }
+
+        async function restoreBackup() {
+            const fileInput = document.getElementById('restoreFile');
+            const passwordInput = document.getElementById('restorePassword');
+            const btn = document.getElementById('btnRestoreBackup');
+
+            if (!fileInput.files || !fileInput.files.length) {
+                alert('Please choose a backup file (.json or .json.gz) to restore.');
+                return;
+            }
+            const file = fileInput.files[0];
+
+            if (!passwordInput.value) {
+                alert('Please enter your administrator password to confirm the restore.');
+                passwordInput.focus();
+                return;
+            }
+
+            if (!confirm("Restore \"" + file.name + "\"?\n\nThis REPLACES all current queue tickets, PACD service logs, the service catalog, settings, counter assignments and duty officers with the contents of that file.\n\nAdministrator logins are not affected. This cannot be undone.")) {
+                return;
+            }
+
+            btn.disabled = true;
+            btn.innerHTML = '<span>⏳</span><span>Restoring...</span>';
+
+            try {
+                const formData = new FormData();
+                formData.append('action', 'admin_restore_backup');
+                formData.append('password', passwordInput.value);
+                formData.append('backup_file', file);
+
+                const res = await fetch('api/queue.php', { method: 'POST', body: formData });
+                const json = await res.json();
+
+                if (json.success) {
+                    alert('✓ ' + json.message);
+                    passwordInput.value = '';
+                    fileInput.value = '';
+                    loadAdminStats();
+                } else if (json.message === 'Action not recognized.') {
+                    alert('The backup file was too large for the server to accept.\n\nRaise upload_max_filesize and post_max_size in php.ini, restart Apache, then try again.');
+                } else {
+                    alert(json.message || 'Restore failed.');
+                }
+            } catch (err) {
+                alert('Connection error during restore: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<span>📂</span><span>Restore From Backup</span>';
             }
         }
 

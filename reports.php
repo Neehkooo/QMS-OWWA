@@ -1,6 +1,6 @@
 <?php
 // reports.php - OWWA PACD & Migrant's Brew Audit Logs & Performance Reports (English Flat UI)
-require_once __DIR__ . '/config/db.php';
+date_default_timezone_set('Asia/Manila');
 $today = date('Y-m-d');
 ?>
 <!DOCTYPE html>
