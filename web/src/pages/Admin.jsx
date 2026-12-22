@@ -1,52 +1,55 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
-import { nowStamp, counterLabel } from '../lib/format'
+import { nowStamp } from '../lib/format'
 import { downloadFile } from '../lib/csv'
 
 const TOKEN_KEY = 'qms_admin_token'
 
-const inputCls =
-  'w-full text-sm font-semibold border-2 border-slate-300 rounded-xl px-3 py-2.5 focus:border-blue-700 focus:outline-none bg-white'
-
-function Stat({ label, value, tone = 'text-slate-900' }) {
-  return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-      <div className={`text-2xl font-black ${tone}`}>{value}</div>
-      <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 mt-0.5">{label}</div>
-    </div>
-  )
-}
+const authInputCls =
+  'w-full text-sm font-bold border-2 border-slate-300 rounded-xl px-3.5 py-2.5 focus:border-blue-700 focus:outline-none'
 
 export default function Admin() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || '')
-  const [hasAdmin, setHasAdmin] = useState(null)
+  const [statusLoaded, setStatusLoaded] = useState(false)
+  const [hasAdmin, setHasAdmin] = useState(false)
+  const [adminName, setAdminName] = useState('')
   const [stats, setStats] = useState(null)
-  const [form, setForm] = useState({ username: '', full_name: '', password: '' })
-  const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
-  const [busy, setBusy] = useState('')
+  const [statusError, setStatusError] = useState(false)
 
+  // Auth forms
+  const [reg, setReg] = useState({ full_name: '', username: '', password: '', confirm: '' })
+  const [login, setLogin] = useState({ username: '', password: '' })
+  const [authBusy, setAuthBusy] = useState(false)
+
+  // Auto reset controls
   const [resetEnabled, setResetEnabled] = useState(true)
   const [resetTime, setResetTime] = useState('08:00')
-  const [officerEdits, setOfficerEdits] = useState({})
+
+  // Wipe / restore
+  const [wipeModal, setWipeModal] = useState(false)
   const [wipePassword, setWipePassword] = useState('')
   const [restorePassword, setRestorePassword] = useState('')
   const [restoreFile, setRestoreFile] = useState(null)
   const [restoreData, setRestoreData] = useState(null)
-  const [gsheetId, setGsheetId] = useState('')
+  const [lastBackupInfo, setLastBackupInfo] = useState('No backup downloaded in this session yet')
 
-  useEffect(() => {
+  const [busy, setBusy] = useState('')
+
+  function checkAdminStatus(t) {
     api.admin.status().then((r) => {
-      if (r.success) setHasAdmin(Boolean(r.has_admin))
+      setStatusLoaded(true)
+      setStatusError(!r.success)
+      if (r.success) {
+        setHasAdmin(Boolean(r.has_admin))
+        if (r.admin_name) setAdminName(r.admin_name)
+      }
+      if (t) loadAdminStats(t)
     })
-    api.getSettings().then((r) => {
-      if (r.success && r.settings?.gsheet_id) setGsheetId(r.settings.gsheet_id)
-    })
-  }, [])
+  }
 
   useEffect(() => {
-    if (token) loadStats(token)
+    checkAdminStatus(token)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -56,79 +59,169 @@ export default function Admin() {
     setStats(null)
   }
 
-  async function loadStats(t) {
+  async function loadAdminStats(t = token) {
+    if (!t) return
     const r = await api.admin.stats(t)
     if (r.unauthorized) {
       clearSession()
       return
     }
-    if (r.success) {
-      setStats(r.stats)
-      setResetEnabled(Boolean(r.stats.auto_reset.enabled))
-      setResetTime(r.stats.auto_reset.time || '08:00')
-      const edits = {}
-      for (const c of r.stats.counters || []) edits[c.id] = c.duty_officer || ''
-      setOfficerEdits(edits)
-    } else {
-      setError(r.message || 'Could not load admin data.')
+    if (r.success && r.stats) {
+      const s = r.stats
+      setStats(s)
+      if (s.current_admin?.full_name) setAdminName(s.current_admin.full_name)
+      if (s.auto_reset) {
+        setResetEnabled(Boolean(s.auto_reset.enabled))
+        setResetTime(s.auto_reset.time || '08:00')
+      }
     }
   }
 
-  async function submitAuth(e) {
+  async function handleRegister(e) {
     e.preventDefault()
-    setError('')
-    setMessage('')
-    setBusy('auth')
-    const r = hasAdmin
-      ? await api.admin.login({ username: form.username, password: form.password })
-      : await api.admin.register({ username: form.username, full_name: form.full_name, password: form.password })
-    setBusy('')
+    if (reg.password !== reg.confirm) {
+      alert('Passwords do not match. Please re-enter.')
+      return
+    }
+    setAuthBusy(true)
+    const r = await api.admin.register({
+      full_name: reg.full_name.trim(),
+      username: reg.username.trim(),
+      password: reg.password,
+    })
+    setAuthBusy(false)
+    if (r.success) {
+      alert('✓ ' + (r.message || 'Account created.'))
+      if (r.token) {
+        localStorage.setItem(TOKEN_KEY, r.token)
+        setToken(r.token)
+        loadAdminStats(r.token)
+      }
+      setReg({ full_name: '', username: '', password: '', confirm: '' })
+      checkAdminStatus(r.token)
+    } else {
+      alert(r.message || 'Registration failed')
+    }
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault()
+    setAuthBusy(true)
+    const r = await api.admin.login({ username: login.username.trim(), password: login.password })
+    setAuthBusy(false)
     if (r.success) {
       localStorage.setItem(TOKEN_KEY, r.token)
       setToken(r.token)
-      setMessage(r.message || 'Signed in.')
-      setForm({ username: '', full_name: '', password: '' })
-      loadStats(r.token)
+      setLogin({ username: '', password: '' })
+      checkAdminStatus(r.token)
     } else {
-      setError(r.message || 'Could not sign in.')
+      alert(r.message || 'Login failed. Invalid username or password.')
     }
   }
 
-  async function logout() {
+  async function adminLogout() {
+    if (!window.confirm('Are you sure you want to sign out from the Administrator Console?')) return
     if (token) await api.admin.logout(token)
     clearSession()
-    setMessage('')
+    setAdminName('')
+    checkAdminStatus('')
   }
 
   async function run(label, fn) {
     setBusy(label)
-    setError('')
-    setMessage('')
     const r = await fn()
     setBusy('')
     if (r.unauthorized) {
       clearSession()
-      setError('Your session ended. Please log in again.')
+      alert('Your session ended. Please sign in again.')
       return r
     }
     if (r.success) {
-      setMessage(r.message || 'Saved.')
-      if (token) loadStats(token)
+      if (r.message) alert('✓ ' + r.message)
+      loadAdminStats()
     } else {
-      setError(r.message || 'The action failed.')
+      alert(r.message || 'Operation failed.')
     }
     return r
   }
 
+  function trigger8amResetNow() {
+    if (!window.confirm("Are you sure you want to trigger the 8:00 AM Reset right now?\n\nThis will:\n1. Reset today's ticket numbering back to Ticket #1\n2. Clear active serving counters to Idle\n3. Clear Duty Officer station check-ins\n4. Broadcast instant refresh to TV screens and staff stations")) return
+    run('8am', () => api.admin.trigger8amReset(token))
+  }
+
+  async function saveAutoResetConfig(nextEnabled, nextTime) {
+    const enabled = nextEnabled ? '1' : '0'
+    const time = nextTime || '08:00'
+    const r = await api.admin.saveAutoReset(token, enabled === '1', time)
+    if (!r.success) {
+      if (r.unauthorized) clearSession()
+      else alert('Could not update auto-reset setting: ' + (r.message || ''))
+    }
+  }
+
+  function onToggleReset(e) {
+    const checked = e.target.checked
+    setResetEnabled(checked)
+    saveAutoResetConfig(checked, resetTime)
+  }
+
+  function onTimeChange(e) {
+    const val = e.target.value || '08:00'
+    setResetTime(val)
+    saveAutoResetConfig(resetEnabled, val)
+  }
+
+  function clearTestData() {
+    if (!window.confirm('Are you sure you want to remove the sample test data (Officer Ana, Officer Ben, and their test queue tickets)? Real transactions will be kept.')) return
+    run('clear-test', () => api.admin.clearTestData(token))
+  }
+
+  function resetTodayQueue() {
+    if (!window.confirm("Are you sure you want to RESET TODAY'S QUEUE tickets?\n\nThis will clear all tickets logged today and restart ticketing at Ticket #1 today.")) return
+    run('reset-today', () => api.admin.resetToday(token))
+  }
+
+  async function assignDutyOfficer(counterId, currentOfficer) {
+    const newName = window.prompt(`Enter or select Duty Officer name for Station ${counterId}:`, currentOfficer || '')
+    if (newName === null) return
+    const r = await api.admin.setDutyOfficer(token, counterId, newName.trim().toUpperCase())
+    if (r.unauthorized) { clearSession(); return }
+    if (r.success) loadAdminStats()
+    else alert(r.message || 'Could not assign duty officer.')
+  }
+
+  function resetDutyOfficers() {
+    if (!window.confirm('Clear all assigned Duty Officers from Counters? Staff will be required to check in when entering station.')) return
+    run('reset-officers', () => api.admin.resetDutyOfficers(token))
+  }
+
+  function promptFactoryWipe() {
+    setWipePassword('')
+    setWipeModal(true)
+    setTimeout(() => document.getElementById('wipeConfirmPassword')?.focus(), 100)
+  }
+
+  async function executeFactoryWipe() {
+    if (!wipePassword) {
+      alert('Please enter your administrator password to confirm.')
+      return
+    }
+    const r = await run('wipe', () => api.admin.wipeAllData(token, wipePassword))
+    if (r.success) {
+      setWipeModal(false)
+      setWipePassword('')
+    }
+  }
+
   async function downloadBackup() {
     setBusy('backup')
-    setError('')
     const r = await api.admin.backup(token)
     setBusy('')
     if (r.unauthorized) { clearSession(); return }
-    if (!r.success) { setError(r.message || 'Backup failed.'); return }
+    if (!r.success) { alert(r.message || 'Backup failed.'); return }
     downloadFile(`qms_backup_${nowStamp()}.json`, JSON.stringify(r.backup, null, 2), 'application/json')
-    setMessage('Backup file downloaded.')
+    setLastBackupInfo('Last backup requested: ' + new Date().toLocaleString())
   }
 
   async function onRestoreFileChange(e) {
@@ -137,276 +230,732 @@ export default function Admin() {
     setRestoreData(null)
     if (!file) return
     if (file.name.toLowerCase().endsWith('.gz')) {
-      setError('This is a compressed backup (.gz). Restore it from the PHP admin page, or use an uncompressed .json backup here.')
+      alert('This is a compressed backup (.gz). Restore it from the PHP admin page, or use an uncompressed .json backup here.')
+      e.target.value = ''
+      setRestoreFile(null)
       return
     }
     try {
       const text = await file.text()
       setRestoreData(JSON.parse(text))
-      setError('')
     } catch {
-      setError('This file is not readable JSON.')
+      alert('This file is not readable JSON.')
+      e.target.value = ''
       setRestoreFile(null)
     }
   }
 
   async function restoreBackup() {
-    if (!restoreData) { setError('Please choose a backup file to restore.'); return }
-    if (!restorePassword) { setError('Enter your admin password to restore a backup.'); return }
-    if (!window.confirm('Restore this backup? All current data in the backup tables will be replaced.')) return
+    if (!restoreFile || !restoreData) {
+      alert('Please choose a backup file (.json) to restore.')
+      return
+    }
+    if (!restorePassword) {
+      alert('Please enter your administrator password to confirm the restore.')
+      document.getElementById('restorePassword')?.focus()
+      return
+    }
+    if (!window.confirm(`Restore "${restoreFile.name}"?\n\nThis REPLACES all current queue tickets, PACD service logs, the service catalog, settings, counter assignments and duty officers with the contents of that file.\n\nAdministrator logins are not affected. This cannot be undone.`)) return
     const r = await run('restore', () => api.admin.restore(token, restorePassword, restoreData))
     if (r.success) {
       setRestorePassword('')
       setRestoreFile(null)
       setRestoreData(null)
+      const input = document.getElementById('restoreFile')
+      if (input) input.value = ''
     }
   }
 
-  if (!token) {
-    return (
-      <div className="min-h-screen bg-slate-100">
-        <header className="bg-blue-900 text-white">
-          <div className="max-w-6xl mx-auto px-4 py-3 flex items-center gap-3">
-            <img src="/assets/images/owwa-logo.png" alt="OWWA" className="h-9 w-9 rounded-full bg-white p-1 object-contain" />
-            <div className="flex-1 font-black">Admin</div>
-            <Link to="/" className="text-xs font-bold bg-white/10 hover:bg-white/20 rounded-lg px-3 py-1.5">Home</Link>
-          </div>
-        </header>
-        <main className="max-w-md mx-auto px-4 py-10">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
-            <h1 className="font-black text-lg text-slate-900">
-              {hasAdmin ? 'Administrator Login' : 'Create Administrator Account'}
-            </h1>
-            <p className="text-xs text-slate-500 mt-1">
-              {hasAdmin ? 'Sign in with your admin account.' : 'No admin exists yet. Create the first account.'}
-            </p>
-            <form onSubmit={submitAuth} className="grid gap-3 mt-4">
-              <label className="block">
-                <span className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1">Username</span>
-                <input className={inputCls} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} autoComplete="username" />
-              </label>
-              {!hasAdmin ? (
-                <label className="block">
-                  <span className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1">Full Name</span>
-                  <input className={inputCls} value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} />
-                </label>
-              ) : null}
-              <label className="block">
-                <span className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1">Password</span>
-                <input type="password" className={inputCls} value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="current-password" />
-              </label>
-              {error ? <div className="text-sm font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">{error}</div> : null}
-              {message ? <div className="text-sm font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">{message}</div> : null}
-              <button type="submit" disabled={busy === 'auth'}
-                className="w-full py-3 rounded-xl bg-blue-700 text-white font-black hover:bg-blue-800 disabled:opacity-60">
-                {busy === 'auth' ? 'Please wait...' : hasAdmin ? 'Log In' : 'Create Account'}
-              </button>
-            </form>
-          </div>
-        </main>
-      </div>
-    )
-  }
+  const s = stats
+  const autoReset = s?.auto_reset || {}
+  const autoEnabled = Boolean(autoReset.enabled ?? resetEnabled)
+  const lastResetText = autoReset.last_time || (autoReset.last_date ? autoReset.last_date + ' (Completed)' : 'Never executed yet')
 
   return (
-    <div className="min-h-screen bg-slate-100">
-      <header className="bg-blue-900 text-white">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center gap-3">
-          <img src="/assets/images/owwa-logo.png" alt="OWWA" className="h-9 w-9 rounded-full bg-white p-1 object-contain" />
-          <div className="flex-1">
-            <div className="text-[10px] font-bold uppercase tracking-widest text-blue-200">OWWA Region 1 · PACD &amp; Migrant&apos;s Brew</div>
-            <div className="font-black leading-tight">Admin</div>
+    <div className="bg-slate-100 text-slate-800 min-h-screen flex flex-col justify-between selection:bg-blue-600 selection:text-white">
+
+      {/* Top Tricolor Stripe */}
+      <div className="tricolor-stripe"></div>
+
+      {/* Official Flat Header */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-sm">
+        <div className="max-w-7xl mx-auto px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
+
+          <div className="flex items-center space-x-4">
+            <Link to="/" className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-300 flex items-center justify-center text-slate-700 hover:bg-slate-200 font-bold transition">
+              ←
+            </Link>
+            <div className="flex items-center space-x-3">
+              <img src="/assets/images/BP-LOGO.png" alt="Bagong Pilipinas" className="h-10 w-auto object-contain" />
+              <img src="/assets/images/owwa-logo.png" alt="OWWA Logo" className="h-10 w-auto object-contain" />
+              <div className="border-l-2 border-slate-200 pl-3">
+                <h1 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <span>OWWA Region 1 • PACD Administration</span>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded bg-red-600 text-white uppercase tracking-wider">Admin</span>
+                </h1>
+                <p className="text-xs text-slate-500 font-semibold">System Maintenance, Duty Officer Management &amp; Reset Console</p>
+              </div>
+            </div>
           </div>
-          {stats?.current_admin?.full_name ? (
-            <span className="text-xs font-bold bg-white/10 rounded-lg px-3 py-1.5">👤 {stats.current_admin.full_name}</span>
-          ) : null}
-          <Link to="/" className="text-xs font-bold bg-white/10 hover:bg-white/20 rounded-lg px-3 py-1.5">Home</Link>
-          <button onClick={logout} className="text-xs font-bold bg-white text-blue-900 hover:bg-blue-50 rounded-lg px-3 py-1.5">Log Out</button>
+
+          {/* Header Right: Auth State */}
+          <div id="headerAuthArea" className="flex items-center gap-3">
+            <Link to="/psd-reports" className="py-2 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-300 transition flex items-center gap-1.5">
+              <span>🏛️</span>
+              <span>PSD Reports</span>
+            </Link>
+            <div id="headerUserBadge" className={`flex items-center gap-2 ${token ? '' : 'hidden'}`}>
+              <span className="text-xs font-bold text-slate-700 bg-slate-100 border border-slate-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                <span id="headerAdminName">{adminName || 'Admin'}</span>
+              </span>
+              <button type="button" onClick={adminLogout} className="py-1.5 px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold transition cursor-pointer">
+                Sign Out
+              </button>
+            </div>
+          </div>
+
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 py-5 space-y-5">
-        {error ? <div className="text-sm font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">{error}</div> : null}
-        {message ? <div className="text-sm font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">{message}</div> : null}
+      {/* Main Container */}
+      <main className="max-w-6xl mx-auto px-6 py-8 w-full flex-1">
 
-        {stats ? (
-          <>
-            <div className="grid gap-3 grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
-              <Stat label="Tickets Today" value={stats.tickets_today} />
-              <Stat label="Waiting Today" value={stats.waiting_today} tone="text-blue-700" />
-              <Stat label="Served Today" value={stats.served_today} tone="text-emerald-700" />
-              <Stat label="Services Today" value={stats.services_today} />
-              <Stat label="All-Time Tickets" value={stats.all_time_tickets} />
-              <Stat label="All-Time Services" value={stats.all_time_services} />
+        {/* Loading State */}
+        <div id="loadingState" className={`py-20 text-center ${statusLoaded ? 'hidden' : ''}`}>
+          <div className="inline-block animate-spin text-3xl mb-3">⏳</div>
+          <div className="text-sm font-bold text-slate-500">Connecting to Admin Security Service...</div>
+        </div>
+
+        {statusError ? (
+          <div className="py-20 text-center">
+            <div className="text-red-600 font-bold text-sm">Failed to connect to admin API service.</div>
+            <button type="button" onClick={() => window.location.reload()} className="mt-3 px-4 py-2 bg-blue-700 text-white rounded-xl text-xs font-bold">Retry</button>
+          </div>
+        ) : null}
+
+        {/* 1. Registration Screen (When No Admin Registered) */}
+        <div id="registerSection" className={`max-w-md mx-auto my-6 ${statusLoaded && !hasAdmin && !token ? '' : 'hidden'}`}>
+          <div className="bg-white rounded-3xl border-2 border-blue-600 shadow-xl p-8">
+            <div className="w-14 h-14 rounded-2xl bg-blue-50 border-2 border-blue-200 text-blue-700 text-2xl flex items-center justify-center mb-5 mx-auto font-black shadow-xs">
+              🛡️
+            </div>
+            <div className="text-center mb-6">
+              <span className="text-[10px] font-black uppercase tracking-wider text-blue-700 bg-blue-50 px-3 py-1 rounded-full border border-blue-200">
+                Initial System Setup
+              </span>
+              <h2 className="text-2xl font-black text-slate-900 mt-2">Create Admin Account</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                No administrator account has been set up yet. Please register your primary Administrator profile to proceed.
+              </p>
             </div>
 
-            <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-              <h2 className="font-black text-slate-900">Counter Stations</h2>
-              <p className="text-xs text-slate-500 mb-3">Set the duty officer for each station.</p>
-              <div className="grid gap-3 md:grid-cols-3">
-                {(stats.counters || []).map((c) => (
-                  <div key={c.id} className="rounded-xl border border-slate-200 p-3">
-                    <div className="font-black text-sm text-slate-900">{counterLabel(c.id)}</div>
-                    <input className={`${inputCls} mt-2`} placeholder="Duty officer name"
-                      value={officerEdits[c.id] ?? ''}
-                      onChange={(e) => setOfficerEdits({ ...officerEdits, [c.id]: e.target.value })} />
-                    <button
-                      onClick={() => run(`officer-${c.id}`, () => api.admin.setDutyOfficer(token, c.id, officerEdits[c.id] || ''))}
-                      disabled={Boolean(busy)}
-                      className="mt-2 w-full py-2 rounded-xl bg-blue-700 text-white text-xs font-black hover:bg-blue-800 disabled:opacity-60">
-                      Save Officer
-                    </button>
-                  </div>
-                ))}
+            <form onSubmit={handleRegister} className="space-y-4">
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                  Full Name <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  id="regFullName"
+                  placeholder="e.g. Eugene Garcia"
+                  required
+                  value={reg.full_name}
+                  onChange={(e) => setReg({ ...reg, full_name: e.target.value })}
+                  className={authInputCls}
+                />
               </div>
-              <button onClick={() => run('reset-officers', () => api.admin.resetDutyOfficers(token))} disabled={Boolean(busy)}
-                className="mt-3 px-4 py-2.5 rounded-xl border-2 border-slate-300 text-slate-800 text-xs font-black hover:border-slate-500 disabled:opacity-60">
-                Reset All Duty Officers
+
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                  Username <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  id="regUsername"
+                  placeholder="e.g. admin or eugene"
+                  required
+                  autoComplete="username"
+                  value={reg.username}
+                  onChange={(e) => setReg({ ...reg, username: e.target.value })}
+                  className={authInputCls}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                  Password (minimum 6 characters) <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="password"
+                  id="regPassword"
+                  placeholder="••••••••"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={reg.password}
+                  onChange={(e) => setReg({ ...reg, password: e.target.value })}
+                  className={authInputCls}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                  Confirm Password <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="password"
+                  id="regConfirmPassword"
+                  placeholder="••••••••"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={reg.confirm}
+                  onChange={(e) => setReg({ ...reg, confirm: e.target.value })}
+                  className={authInputCls}
+                />
+              </div>
+
+              <button
+                type="submit"
+                id="regSubmitBtn"
+                disabled={authBusy}
+                className="w-full py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-black text-sm transition cursor-pointer shadow-md mt-2 flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <span>✓</span>
+                <span>{authBusy ? 'Registering...' : 'Register & Sign In'}</span>
               </button>
-            </section>
+            </form>
+          </div>
+        </div>
 
-            <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-              <h2 className="font-black text-slate-900">Daily 8:00 AM Auto-Reset</h2>
-              <p className="text-xs text-slate-500 mb-3">
-                Last reset: {stats.auto_reset.last_date || '—'} {stats.auto_reset.last_time ? `· ${stats.auto_reset.last_time}` : ''}
-              </p>
-              <div className="flex flex-wrap items-end gap-3">
-                <label className="flex items-center gap-2 text-sm font-black text-slate-800 pb-2">
-                  <input type="checkbox" className="h-4 w-4" checked={resetEnabled} onChange={(e) => setResetEnabled(e.target.checked)} />
-                  Enabled
-                </label>
-                <label className="block">
-                  <span className="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">Reset Time</span>
-                  <input type="time" className={`${inputCls} w-36`} value={resetTime} onChange={(e) => setResetTime(e.target.value)} />
-                </label>
-                <button onClick={() => run('auto-reset-save', () => api.admin.saveAutoReset(token, resetEnabled, resetTime))}
-                  disabled={Boolean(busy)}
-                  className="px-4 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-black hover:bg-blue-800 disabled:opacity-60">
-                  Save Auto-Reset
-                </button>
-                <button onClick={() => {
-                  if (window.confirm('Run the Daily 8:00 AM Reset now?'))
-                    run('8am', () => api.admin.trigger8amReset(token))
-                }} disabled={Boolean(busy)}
-                  className="px-4 py-2.5 rounded-xl border-2 border-amber-400 text-amber-800 text-sm font-black hover:bg-amber-50 disabled:opacity-60">
-                  Run 8:00 AM Reset Now
-                </button>
-              </div>
-            </section>
-
-            <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-              <h2 className="font-black text-slate-900">Queue Maintenance</h2>
-              <div className="flex flex-wrap gap-3 mt-3">
-                <button onClick={() => {
-                  if (window.confirm("Reset today's queue and service logs? Ticket numbering starts again at #1 today."))
-                    run('reset-today', () => api.admin.resetToday(token))
-                }} disabled={Boolean(busy)}
-                  className="px-4 py-2.5 rounded-xl bg-rose-600 text-white text-sm font-black hover:bg-rose-700 disabled:opacity-60">
-                  Reset Today&apos;s Queue
-                </button>
-                <button onClick={() => run('clear-test', () => api.admin.clearTestData(token))} disabled={Boolean(busy)}
-                  className="px-4 py-2.5 rounded-xl border-2 border-slate-300 text-slate-800 text-sm font-black hover:border-slate-500 disabled:opacity-60">
-                  Clear Sample Test Data
-                </button>
-              </div>
-
-              <div className="mt-5 border-t border-slate-200 pt-4">
-                <h3 className="font-black text-sm text-slate-900">Factory Reset</h3>
-                <p className="text-xs text-slate-500 mb-2">Deletes all queue tickets and service logs. This cannot be undone.</p>
-                <div className="flex flex-wrap gap-2">
-                  <input type="password" className={`${inputCls} max-w-xs`} placeholder="Admin password to confirm"
-                    value={wipePassword} onChange={(e) => setWipePassword(e.target.value)} />
-                  <button onClick={() => {
-                    if (window.confirm('Factory reset deletes ALL ticket and service data. Continue?'))
-                      run('wipe', () => api.admin.wipeAllData(token, wipePassword)).then((r) => { if (r?.success) setWipePassword('') })
-                  }} disabled={Boolean(busy)}
-                    className="px-4 py-2.5 rounded-xl bg-rose-700 text-white text-sm font-black hover:bg-rose-800 disabled:opacity-60">
-                    Factory Reset
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-              <h2 className="font-black text-slate-900">Backup &amp; Restore</h2>
+        {/* 2. Login Screen (When Admin Exists but Not Logged In) */}
+        <div id="loginSection" className={`max-w-md mx-auto my-10 ${statusLoaded && hasAdmin && !token ? '' : 'hidden'}`}>
+          <div className="bg-white rounded-3xl border-2 border-slate-300 shadow-xl p-8">
+            <div className="w-14 h-14 rounded-2xl bg-slate-100 border-2 border-slate-300 text-slate-700 text-2xl flex items-center justify-center mb-5 mx-auto font-black shadow-xs">
+              🔒
+            </div>
+            <div className="text-center mb-6">
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 bg-slate-100 px-3 py-1 rounded-full border border-slate-200">
+                Restricted Access
+              </span>
+              <h2 className="text-2xl font-black text-slate-900 mt-2">Administrator Sign In</h2>
               <p className="text-xs text-slate-500 mt-1">
-                The backup has all queue tickets, service logs, the 34-service catalog, settings, counters, duty officers and events. Admin logins are not in the file.
+                Please authenticate with your administrator credentials to manage duty officers and system reset operations.
               </p>
+            </div>
 
-              <div className="mt-4">
-                <button onClick={downloadBackup} disabled={Boolean(busy)}
-                  className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-black hover:bg-slate-800 disabled:opacity-60">
-                  {busy === 'backup' ? 'Preparing...' : 'Download Backup File'}
-                </button>
+            <form onSubmit={handleLogin} className="space-y-4">
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                  Username
+                </label>
+                <input
+                  type="text"
+                  id="loginUsername"
+                  placeholder="e.g. admin"
+                  required
+                  autoComplete="username"
+                  value={login.username}
+                  onChange={(e) => setLogin({ ...login, username: e.target.value })}
+                  className={authInputCls}
+                />
               </div>
 
-              <div className="mt-4 border-t border-slate-200 pt-4">
-                <h3 className="font-black text-sm text-slate-900">Restore From Backup</h3>
-                <p className="text-xs text-slate-500 mb-2">Choose an uncompressed <code>.json</code> QMS backup file. Enter your admin password to confirm.</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input type="file" accept=".json,application/json" onChange={onRestoreFileChange} className="text-xs" />
-                  <input type="password" className={`${inputCls} max-w-xs`} placeholder="Admin password to confirm"
-                    value={restorePassword} onChange={(e) => setRestorePassword(e.target.value)} />
-                  <button onClick={restoreBackup} disabled={Boolean(busy) || !restoreData}
-                    className="px-4 py-2.5 rounded-xl bg-rose-700 text-white text-sm font-black hover:bg-rose-800 disabled:opacity-50">
-                    {busy === 'restore' ? 'Restoring...' : 'Restore Backup'}
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  id="loginPassword"
+                  placeholder="••••••••"
+                  required
+                  autoComplete="current-password"
+                  value={login.password}
+                  onChange={(e) => setLogin({ ...login, password: e.target.value })}
+                  className={authInputCls}
+                />
+              </div>
+
+              <button
+                type="submit"
+                id="loginSubmitBtn"
+                disabled={authBusy}
+                className="w-full py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-black text-sm transition cursor-pointer shadow-md mt-2 flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <span>🔑</span>
+                <span>{authBusy ? 'Verifying...' : 'Sign In'}</span>
+              </button>
+            </form>
+          </div>
+        </div>
+
+        {/* 3. Authenticated Admin Dashboard */}
+        <div id="dashboardSection" className={`space-y-8 ${token ? '' : 'hidden'}`}>
+
+          {/* Welcome Banner */}
+          <div className="bg-white rounded-3xl border-2 border-slate-200 p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-sm">
+            <div>
+              <span className="text-[10px] font-black uppercase tracking-wider text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded border border-blue-200">
+                Admin Control Panel
+              </span>
+              <h2 className="text-2xl font-black text-slate-900 mt-1">
+                Welcome, <span id="dashAdminName" className="text-blue-700">{adminName || 'Administrator'}</span>!
+              </h2>
+              <p className="text-xs text-slate-500 font-medium">
+                System maintenance, reset actions, and active duty officer controls.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => loadAdminStats()} className="py-2 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-300 transition flex items-center gap-1.5 cursor-pointer">
+                <span>🔄</span>
+                <span>Refresh Metrics</span>
+              </button>
+            </div>
+          </div>
+
+          {/* System Metrics Cards */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="flat-card rounded-2xl p-4 border-2 border-slate-200">
+              <span className="text-[10px] uppercase font-black text-slate-400 tracking-wider">Today&apos;s Total Tickets</span>
+              <div id="statTicketsToday" className="text-3xl font-black text-blue-700 mt-1">{s?.tickets_today ?? 0}</div>
+              <span className="text-[11px] text-slate-500 font-medium">Clients registered today</span>
+            </div>
+
+            <div className="flat-card rounded-2xl p-4 border-2 border-slate-200">
+              <span className="text-[10px] uppercase font-black text-slate-400 tracking-wider">Waiting at PACD</span>
+              <div id="statWaitingToday" className="text-3xl font-black text-amber-600 mt-1">{s?.waiting_today ?? 0}</div>
+              <span className="text-[11px] text-slate-500 font-medium">Clients in queue line</span>
+            </div>
+
+            <div className="flat-card rounded-2xl p-4 border-2 border-slate-200">
+              <span className="text-[10px] uppercase font-black text-slate-400 tracking-wider">Services Logged Today</span>
+              <div id="statServicesToday" className="text-3xl font-black text-emerald-600 mt-1">{s?.services_today ?? 0}</div>
+              <span className="text-[11px] text-slate-500 font-medium">Programs availed/inquired</span>
+            </div>
+
+            <div className="flat-card rounded-2xl p-4 border-2 border-slate-200">
+              <span className="text-[10px] uppercase font-black text-slate-400 tracking-wider">All-Time Tickets</span>
+              <div id="statAllTimeTickets" className="text-3xl font-black text-slate-700 mt-1">{s?.all_time_tickets ?? 0}</div>
+              <span className="text-[11px] text-slate-500 font-medium">Historical transaction count</span>
+            </div>
+          </div>
+
+          {/* Active Station Status */}
+          <div className="bg-white rounded-3xl border-2 border-slate-200 p-6 shadow-sm">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                <span>🖥️</span>
+                <span>Active Serving Stations &amp; Duty Officers</span>
+              </h3>
+              <button type="button" onClick={resetDutyOfficers} disabled={Boolean(busy)} className="py-1.5 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-300 transition cursor-pointer disabled:opacity-50">
+                Clear All Duty Officers
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4" id="countersList">
+              {(s?.counters || []).map((c) => {
+                const isOnline = Boolean(c.duty_officer)
+                let themeClass = 'border-slate-300 bg-slate-50/40'
+                let tagColor = 'text-slate-800'
+                if (Number(c.id) === 1) {
+                  themeClass = 'border-blue-300 bg-blue-50/40'
+                  tagColor = 'text-blue-800'
+                } else if (Number(c.id) === 2) {
+                  themeClass = 'border-red-300 bg-red-50/40'
+                  tagColor = 'text-red-800'
+                } else if (Number(c.id) === 3) {
+                  themeClass = 'border-emerald-300 bg-emerald-50/40'
+                  tagColor = 'text-emerald-800'
+                }
+                return (
+                  <div key={c.id} className={`p-4 rounded-2xl border ${themeClass} flex items-center justify-between`}>
+                    <div>
+                      <div className={`text-xs font-black uppercase ${tagColor}`}>{Number(c.id) === 3 ? 'Station 3' : 'Counter ' + c.id}</div>
+                      <div className="text-base font-black text-slate-900">{c.name}</div>
+                      <div className="text-xs text-slate-500 font-medium mt-1">
+                        👤 Duty Officer: <b className="text-slate-800">{c.duty_officer || 'None (Not signed in)'}</b>
+                      </div>
+                      <button type="button" onClick={() => assignDutyOfficer(c.id, c.duty_officer || '')} className="text-[11px] text-blue-700 hover:text-blue-900 font-bold underline cursor-pointer mt-1 inline-block">
+                        {c.duty_officer ? 'Change Officer' : '+ Assign Officer'}
+                      </button>
+                    </div>
+                    <span className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-full ${isOnline ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-200 text-slate-600'}`}>
+                      {isOnline ? 'Active' : 'Unassigned'}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* Automated Daily 8:00 AM Reset Panel */}
+          <div className="bg-white rounded-3xl border-2 border-indigo-200 p-6 shadow-sm">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-5">
+              <div className="flex items-start gap-4">
+                <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-2xl flex items-center justify-center font-black shrink-0 shadow-xs">
+                  ⏰
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-black text-slate-900">Automated Daily 8:00 AM Reset Schedule</h3>
+                    <span id="autoResetStatusBadge" className={autoEnabled ? 'text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300' : 'text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700'}>
+                      {autoEnabled ? '● Active' : '○ Disabled'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
+                    Automatically resets the daily queue cycle every morning at <b>8:00 AM</b>:
+                    starts queue ticketing at <b>Ticket #1</b>, clears active serving counters to Idle, and prompts duty officers to check in fresh for the day.
+                  </p>
+                </div>
+              </div>
+
+              {/* Test Trigger Button */}
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={trigger8amResetNow}
+                  id="btnTrigger8amNow"
+                  disabled={busy === '8am'}
+                  className="py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <span>⚡</span>
+                  <span>Run 8:00 AM Reset Now (Test Run)</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Settings Controls & Log Details */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-5">
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1.5">
+                  Automated Morning Reset
+                </label>
+                <div className="flex items-center gap-3">
+                  <label className="relative inline-flex items-center cursor-pointer">
+                    <input type="checkbox" id="chkAutoResetEnabled" checked={resetEnabled} onChange={onToggleReset} className="sr-only peer" />
+                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
+                  </label>
+                  <span id="txtAutoResetState" className="text-xs font-bold text-slate-700">
+                    {autoEnabled ? 'Enabled (Every Morning)' : 'Disabled'}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1.5">
+                  Scheduled Reset Time
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="time"
+                    id="inputAutoResetTime"
+                    value={resetTime}
+                    onChange={onTimeChange}
+                    className="bg-slate-50 border-2 border-slate-300 text-slate-900 font-bold text-xs rounded-xl px-3 py-1.5 focus:border-indigo-600 focus:outline-none"
+                  />
+                  <span className="text-xs text-slate-500 font-medium">(Default: 8:00 AM)</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1.5">
+                  Last Execution Timestamp
+                </label>
+                <div id="txtLastAutoResetTime" className="text-xs font-bold text-slate-800">
+                  {lastResetText}
+                </div>
+                <span className="text-[11px] text-slate-400 font-medium">Automatic on first morning activity</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Reset Operations Section */}
+          <div className="space-y-4">
+            <div className="border-b border-slate-200 pb-2">
+              <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                <span>🛠️</span>
+                <span>Administrative Reset Controls</span>
+              </h3>
+              <p className="text-xs text-slate-500 font-medium">
+                Use these tools to clean up test transactions or reset queues for daily operations.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+
+              {/* Card 1: Remove Test / Dummy Data */}
+              <div className="bg-white rounded-3xl border-2 border-amber-300 p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition">
+                <div>
+                  <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 text-2xl flex items-center justify-center font-black mb-4">
+                    🧹
+                  </div>
+                  <h4 className="text-base font-black text-slate-900">Remove Sample Test Data</h4>
+                  <p className="text-xs text-slate-600 leading-relaxed mt-2">
+                    Safely deletes the dummy records generated during development (<b>Officer Ana</b>, <b>Officer Ben</b>, and sample test queue tickets). Real client transactions are kept intact.
+                  </p>
+                </div>
+                <div className="mt-6 pt-4 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={clearTestData}
+                    id="btnClearTestData"
+                    disabled={busy === 'clear-test'}
+                    className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <span>🧹</span>
+                    <span>Clean Up Test Records</span>
                   </button>
                 </div>
-                {restoreFile && restoreData ? (
-                  <div className="text-[11px] text-slate-500 mt-1">
-                    Selected: {restoreFile.name} · generated {restoreData.generated_at || 'unknown'} by {restoreData.generated_by || 'unknown'}
+              </div>
+
+              {/* Card 2: Reset Today's Queue */}
+              <div className="bg-white rounded-3xl border-2 border-blue-300 p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition">
+                <div>
+                  <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-200 text-blue-700 text-2xl flex items-center justify-center font-black mb-4">
+                    🔄
                   </div>
-                ) : null}
+                  <h4 className="text-base font-black text-slate-900">Reset Today&apos;s Queue to #1</h4>
+                  <p className="text-xs text-slate-600 leading-relaxed mt-2">
+                    Clears today&apos;s queue tickets and sets active ticket line back to <b>Ticket #1</b>. Use this when starting fresh for the day or after morning trial tickets.
+                  </p>
+                </div>
+                <div className="mt-6 pt-4 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={resetTodayQueue}
+                    id="btnResetToday"
+                    disabled={busy === 'reset-today'}
+                    className="w-full py-2.5 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <span>🔄</span>
+                    <span>Reset Today&apos;s Tickets</span>
+                  </button>
+                </div>
               </div>
-            </section>
 
-            <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-              <h2 className="font-black text-slate-900">Google Sheet ID</h2>
-              <p className="text-xs text-slate-500 mb-2">
-                Used by the PHP/WAMP server for Google Sheets sync. The Google sync button itself stays on the PHP admin page.
+              {/* Card 3: Danger Zone / Factory Reset */}
+              <div className="bg-white rounded-3xl border-2 border-red-300 p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition">
+                <div>
+                  <div className="w-12 h-12 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-2xl flex items-center justify-center font-black mb-4">
+                    ⚠️
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-base font-black text-slate-900">Full Factory Wipe</h4>
+                    <span className="text-[9px] font-black uppercase tracking-wider bg-red-600 text-white px-2 py-0.5 rounded">Danger</span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed mt-2">
+                    Wipes <b>ALL</b> queue tickets and PACD service records across all dates, resetting sequences so the first live ticket is <b>Ticket #1</b>. Preserves the 34-program catalog and Google Sheet settings.
+                  </p>
+                </div>
+                <div className="mt-6 pt-4 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={promptFactoryWipe}
+                    className="w-full py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-1.5"
+                  >
+                    <span>💥</span>
+                    <span>Factory Reset All Data</span>
+                  </button>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+          {/* Backup & Restore Section */}
+          <div className="space-y-4">
+            <div className="border-b border-slate-200 pb-2">
+              <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                <span>💾</span>
+                <span>Backup &amp; Restore</span>
+              </h3>
+              <p className="text-xs text-slate-500 font-medium">
+                Save a complete copy of the QMS database, or reload one from a previously saved file.
               </p>
-              <div className="flex flex-wrap gap-2">
-                <input className={`${inputCls} max-w-lg`} value={gsheetId} onChange={(e) => setGsheetId(e.target.value)} />
-                <button onClick={async () => {
-                  const r = await api.saveSetting('gsheet_id', gsheetId)
-                  if (r.success) { setMessage(r.message || 'Saved.'); setError('') }
-                  else { setError(r.message || 'Could not save.') }
-                }} className="px-4 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-black hover:bg-blue-800">
-                  Save Sheet ID
-                </button>
-              </div>
-            </section>
+            </div>
 
-            <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-              <h2 className="font-black text-slate-900">Administrators</h2>
-              <div className="overflow-x-auto mt-2">
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-100 text-slate-600">
-                    <tr>
-                      {['Username', 'Full Name', 'Created', 'Last Login'].map((h) => (
-                        <th key={h} className="px-3 py-2 text-left font-black uppercase tracking-wider text-[10px]">{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(stats.admins || []).map((a) => (
-                      <tr key={a.id} className="border-t border-slate-100">
-                        <td className="px-3 py-2 font-black text-slate-800">{a.username}</td>
-                        <td className="px-3 py-2">{a.full_name}</td>
-                        <td className="px-3 py-2">{a.created_at || '—'}</td>
-                        <td className="px-3 py-2">{a.last_login || '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+
+              {/* Card: Download Backup */}
+              <div className="bg-white rounded-3xl border-2 border-emerald-300 p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition">
+                <div>
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-2xl flex items-center justify-center font-black mb-4">
+                    ⬇️
+                  </div>
+                  <h4 className="text-base font-black text-slate-900">Download System Backup</h4>
+                  <p className="text-xs text-slate-600 leading-relaxed mt-2">
+                    Downloads a single file containing <b>all queue tickets</b>, <b>PACD client service logs</b>, the 34-program catalog, system settings, counter assignments, duty officers and system events.
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-medium mt-2">
+                    Administrator logins and passwords are <b>not</b> included in the file.
+                  </p>
+                </div>
+                <div className="mt-6 pt-4 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={downloadBackup}
+                    id="btnDownloadBackup"
+                    disabled={busy === 'backup'}
+                    className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <span>💾</span>
+                    <span>Download Backup File</span>
+                  </button>
+                  <p id="lastBackupInfo" className="text-[11px] text-slate-400 font-medium mt-2 text-center">
+                    {lastBackupInfo}
+                  </p>
+                </div>
               </div>
-            </section>
-          </>
-        ) : !error ? (
-          <div className="text-sm text-slate-500">Loading admin data...</div>
-        ) : null}
+
+              {/* Card: Restore Backup */}
+              <div className="bg-white rounded-3xl border-2 border-slate-300 p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition">
+                <div>
+                  <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-300 text-slate-700 text-2xl flex items-center justify-center font-black mb-4">
+                    📂
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-base font-black text-slate-900">Restore From Backup</h4>
+                    <span className="text-[9px] font-black uppercase tracking-wider bg-amber-500 text-white px-2 py-0.5 rounded">Overwrites</span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed mt-2">
+                    Replaces the current queue tickets, service logs, catalog, settings, counters and duty officers with the contents of a saved backup file (<b>.json</b> or <b>.json.gz</b>).
+                  </p>
+
+                  <div className="mt-4 space-y-3">
+                    <div>
+                      <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                        Backup File <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="file"
+                        id="restoreFile"
+                        accept=".json,.gz,application/json,application/gzip"
+                        onChange={onRestoreFileChange}
+                        className="w-full text-xs font-semibold border-2 border-slate-300 rounded-xl px-3 py-2 bg-slate-50 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-700 file:text-white file:text-xs file:font-bold file:cursor-pointer focus:border-blue-700 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                        Confirm Admin Password <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="password"
+                        id="restorePassword"
+                        placeholder="Enter your administrator password"
+                        autoComplete="current-password"
+                        value={restorePassword}
+                        onChange={(e) => setRestorePassword(e.target.value)}
+                        className={authInputCls}
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-6 pt-4 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={restoreBackup}
+                    id="btnRestoreBackup"
+                    disabled={busy === 'restore' || !restoreData}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <span>📂</span>
+                    <span>{busy === 'restore' ? 'Restoring...' : 'Restore From Backup'}</span>
+                  </button>
+                  <p className="text-[11px] text-slate-400 font-medium mt-2 text-center">
+                    Note: restore accepts uncompressed .json backups in this app. Use the PHP admin page for .json.gz files.
+                  </p>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+          {/* Registered Admin Accounts List */}
+          <div className="bg-white rounded-3xl border-2 border-slate-200 p-6 shadow-sm">
+            <h3 className="text-base font-black text-slate-900 mb-3 flex items-center gap-2">
+              <span>👥</span>
+              <span>Registered Administrators</span>
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-black">
+                    <th className="py-2.5 px-4">Full Name</th>
+                    <th className="py-2.5 px-4">Username</th>
+                    <th className="py-2.5 px-4">Created Date</th>
+                    <th className="py-2.5 px-4">Last Login</th>
+                  </tr>
+                </thead>
+                <tbody id="adminsTableBody" className="divide-y divide-slate-200">
+                  {(s?.admins || []).map((a) => (
+                    <tr key={a.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-bold text-slate-900">{a.full_name}</td>
+                      <td className="py-2.5 px-4 font-mono text-blue-700 font-bold">{a.username}</td>
+                      <td className="py-2.5 px-4 text-slate-500 font-medium">{a.created_at || '-'}</td>
+                      <td className="py-2.5 px-4 text-slate-600 font-medium">{a.last_login || 'Never'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+        </div>
+
       </main>
+
+      {/* Modal: Password Confirmation for Factory Reset */}
+      {wipeModal ? (
+        <div id="factoryResetModal" className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white border-2 border-red-600 rounded-3xl max-w-md w-full shadow-2xl p-6 sm:p-8">
+            <div className="w-12 h-12 rounded-2xl bg-red-100 text-red-600 text-2xl flex items-center justify-center mb-4 font-black">
+              ⚠️
+            </div>
+            <h3 className="text-xl font-black text-slate-900">Confirm Full Factory Wipe</h3>
+            <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+              This action is <b>permanent and irreversible</b>. It will wipe all client queue tickets and service assistance logs across all dates. The system will start completely fresh from <b>Ticket #1</b>.
+            </p>
+            <div className="mt-4">
+              <label className="block text-xs font-black uppercase text-slate-700 mb-1">
+                Enter Admin Password to Confirm <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="password"
+                id="wipeConfirmPassword"
+                placeholder="Enter your administrator password"
+                value={wipePassword}
+                onChange={(e) => setWipePassword(e.target.value)}
+                className="w-full text-sm font-bold border-2 border-slate-300 rounded-xl px-3.5 py-2.5 focus:border-red-600 focus:outline-none"
+              />
+            </div>
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setWipeModal(false)}
+                className="py-2.5 px-4 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={executeFactoryWipe}
+                id="btnExecuteWipe"
+                disabled={busy === 'wipe'}
+                className="py-2.5 px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <span>💥</span>
+                <span>Confirm Wipe &amp; Reset</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Official Flat Footer */}
+      <footer className="bg-white border-t border-slate-200 py-3 text-center text-xs text-slate-500 font-medium">
+        Overseas Workers Welfare Administration • Region 1 Programs and Services Division (PSD) PACD System
+      </footer>
     </div>
   )
 }

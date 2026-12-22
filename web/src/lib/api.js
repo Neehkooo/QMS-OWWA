@@ -12,6 +12,9 @@ async function rpc(fn, args) {
 }
 
 export const api = {
+  // Portal
+  getPortalState: () => rpc('qms_get_portal_state'),
+
   // Guard kiosk
   issueTicket: (payload) => rpc('qms_issue_ticket', { payload }),
   updateWaitingTicket: (payload) => rpc('qms_update_waiting_ticket', { payload }),

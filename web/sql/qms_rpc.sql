@@ -239,6 +239,24 @@ begin
 end $$;
 
 -- ============================================================
+-- 0. Portal: live counts and counter duty officers
+-- ============================================================
+create or replace function qms_get_portal_state()
+returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_waiting int;
+  v_served int;
+  v_officers jsonb;
+begin
+  perform qms_check_auto_reset();
+  select count(*) into v_waiting from queues where status = 'waiting';
+  select count(*) into v_served from queues where queue_date = qms_today() and status = 'completed';
+  select coalesce(jsonb_object_agg(id::text, coalesce(duty_officer, '')), '{}'::jsonb) into v_officers from counters;
+  return jsonb_build_object('success', true, 'waiting_count', v_waiting, 'served_count', v_served, 'officers', v_officers);
+end $$;
+
+-- ============================================================
 -- 1. GUARD: issue ticket
 -- ============================================================
 create or replace function qms_issue_ticket(payload jsonb)
@@ -1368,6 +1386,7 @@ do $$
 declare
   f text;
   fns text[] := array[
+    'qms_get_portal_state()',
     'qms_issue_ticket(jsonb)',
     'qms_update_waiting_ticket(jsonb)',
     'qms_get_display_state()',
