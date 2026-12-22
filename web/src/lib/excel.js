@@ -124,20 +124,64 @@ async function readEntry(zip, name) {
   return new TextDecoder().decode(out)
 }
 
-async function readXlsx(file) {
+function resolveTarget(target) {
+  const t = String(target || '').replace(/\\/g, '/').replace(/^\.?\//, '')
+  if (t.startsWith('/')) return t.slice(1)
+  if (t.startsWith('xl/')) return t
+  return 'xl/' + t
+}
+
+// Returns every worksheet in workbook order: [{ name, path }].
+async function listWorksheets(zip) {
+  const workbookXml = await readEntry(zip, 'xl/workbook.xml')
+  const relsXml = await readEntry(zip, 'xl/_rels/workbook.xml.rels')
+  const out = []
+  if (workbookXml && relsXml) {
+    const rels = {}
+    const relRe = /<Relationship\b([^>]*?)\/?>/g
+    let rm
+    while ((rm = relRe.exec(relsXml))) {
+      const id = /\bId="([^"]+)"/.exec(rm[1])
+      const target = /\bTarget="([^"]+)"/.exec(rm[1])
+      if (id && target) rels[id[1]] = resolveTarget(xmlUnescape(target[1]))
+    }
+    const sheetRe = /<sheet\b([^>]*?)\/?>/g
+    let sm
+    while ((sm = sheetRe.exec(workbookXml))) {
+      const nameM = /\bname="([^"]*)"/.exec(sm[1])
+      const ridM = /\br:id="([^"]+)"/.exec(sm[1])
+      const path = ridM ? rels[ridM[1]] : null
+      if (path && zip.files[path]) {
+        out.push({ name: nameM ? xmlUnescape(nameM[1]) : path, path })
+      }
+    }
+  }
+  if (out.length) return out
+  // Fallback: read every worksheet file found in the ZIP.
+  return Object.keys(zip.files)
+    .filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(n))
+    .sort((a, b) => {
+      const na = Number((/sheet(\d+)\.xml$/i.exec(a) || [])[1] || 0)
+      const nb = Number((/sheet(\d+)\.xml$/i.exec(b) || [])[1] || 0)
+      return na - nb
+    })
+    .map((path) => ({ name: path, path }))
+}
+
+async function readXlsxSheets(file) {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const zip = await unzip(bytes)
   const sharedXml = await readEntry(zip, 'xl/sharedStrings.xml')
   const shared = sharedXml ? parseSharedStrings(sharedXml) : []
-  let sheetName = 'xl/worksheets/sheet1.xml'
-  if (!zip.files[sheetName]) {
-    const found = Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(n)).sort()
-    if (!found.length) throw new Error('No worksheet was found in this .xlsx file.')
-    sheetName = found[0]
+  const sheets = await listWorksheets(zip)
+  if (!sheets.length) throw new Error('No worksheet was found in this .xlsx file.')
+  const out = []
+  for (const sheet of sheets) {
+    const sheetXml = await readEntry(zip, sheet.path)
+    if (!sheetXml) throw new Error(`Could not read worksheet "${sheet.name}" in this .xlsx file.`)
+    out.push({ name: sheet.name, rows: parseSheetRows(sheetXml, shared) })
   }
-  const sheetXml = await readEntry(zip, sheetName)
-  if (!sheetXml) throw new Error('Could not read the worksheet in this .xlsx file.')
-  return parseSheetRows(sheetXml, shared)
+  return out
 }
 
 function detectDelimiter(text) {
@@ -229,15 +273,28 @@ export function parseOfficerRows(rawRows) {
 
 export async function parseDutyOfficerFile(file) {
   const name = String(file?.name || '').toLowerCase()
-  let rows
+  let sheets
   if (name.endsWith('.xlsx')) {
-    rows = await readXlsx(file)
+    // Read every worksheet, so files with separate sheets (for example
+    // "Male" and "Female") import all names.
+    sheets = await readXlsxSheets(file)
   } else if (name.endsWith('.csv') || name.endsWith('.txt')) {
-    rows = parseCsv(await file.text())
+    sheets = [{ name: 'CSV', rows: parseCsv(await file.text()) }]
   } else if (name.endsWith('.xls')) {
     throw new Error('Old .xls files are not supported. Open the file in Excel, save it as .xlsx or CSV, then import again.')
   } else {
     throw new Error('Please choose an Excel file (.xlsx) or a CSV file.')
   }
-  return parseOfficerRows(rows)
+
+  const out = []
+  const seen = new Set()
+  for (const sheet of sheets) {
+    for (const officer of parseOfficerRows(sheet.rows)) {
+      const key = officer.name
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(officer)
+    }
+  }
+  return out
 }
