@@ -139,6 +139,7 @@ export default function PsdReports() {
 
   function exportPsdCsv() {
     if (!data) return
+    const officersCsv = data.duty_officers && data.duty_officers.length > 0 ? data.duty_officers.join(', ') : 'Duty Officers'
     const rows = [
       ['Overseas Workers Welfare Administration'],
       ['REGION 1- PUBLIC ASSISTANCE AND COMPLAINTS DESK'],
@@ -158,7 +159,7 @@ export default function PsdReports() {
     rows.push([])
     rows.push(['TOTAL SERVICES', data.grand_total.male_land, data.grand_total.male_sea, data.grand_total.female_land, data.grand_total.female_sea, data.grand_total.total_services])
     rows.push([])
-    rows.push(['Prepared by : Duty Officers'])
+    rows.push([`Prepared by : ${officersCsv}`])
     const safeLabel = String(data.period.label).replace(/[ ,\-()]/g, '_')
     downloadFile(`PACD_Monitoring_${safeLabel}.csv`, toCsv(rows))
   }
@@ -480,7 +481,7 @@ export default function PsdReports() {
           <div className="mt-10 pt-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 text-xs font-bold text-slate-800">
             <div>
               <span className="text-slate-500 font-normal">Prepared by :</span>
-              <div className="mt-4 pt-1 border-t border-slate-400 min-w-[200px] text-center font-black" id="matrixPreparedBy">
+              <div className="mt-4 pt-1 border-t border-slate-400 min-w-[200px] max-w-md text-center font-black leading-snug whitespace-normal break-words" id="matrixPreparedBy">
                 {officersText}
               </div>
             </div>

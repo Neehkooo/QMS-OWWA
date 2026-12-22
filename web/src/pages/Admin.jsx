@@ -37,6 +37,10 @@ export default function Admin() {
   const [login, setLogin] = useState({ username: '', password: '' })
   const [authBusy, setAuthBusy] = useState(false)
 
+  // Admin account credentials form
+  const [cred, setCred] = useState({ full_name: '', username: '', current: '', next: '', confirm: '' })
+  const [credBusy, setCredBusy] = useState(false)
+
   // Auto reset controls
   const [resetEnabled, setResetEnabled] = useState(true)
   const [resetTime, setResetTime] = useState('08:00')
@@ -88,6 +92,13 @@ export default function Admin() {
       const s = r.stats
       setStats(s)
       if (s.current_admin?.full_name) setAdminName(s.current_admin.full_name)
+      if (s.current_admin) {
+        setCred((prev) => ({
+          ...prev,
+          full_name: prev.full_name || s.current_admin.full_name || '',
+          username: prev.username || s.current_admin.username || '',
+        }))
+      }
       if (s.auto_reset) {
         setResetEnabled(Boolean(s.auto_reset.enabled))
         setResetTime(s.auto_reset.time || '08:00')
@@ -148,6 +159,39 @@ export default function Admin() {
       checkAdminStatus(r.token)
     } else {
       alert(r.message || 'Login failed. Invalid username or password.')
+    }
+  }
+
+  async function saveCredentials(e) {
+    e.preventDefault()
+    const fullName = cred.full_name.trim()
+    const username = cred.username.trim()
+    if (!fullName) { alert('Full name is required.'); return }
+    if (username.length < 3) { alert('Username must be at least 3 characters.'); return }
+    if (!cred.current) { alert('Enter your current password to confirm the change.'); return }
+    if ((cred.next || cred.confirm) && cred.next.length < 6) { alert('New password must be at least 6 characters.'); return }
+    if (cred.next !== cred.confirm) { alert('New passwords do not match. Please re-enter.'); return }
+
+    setCredBusy(true)
+    const r = await api.admin.updateCredentials(token, cred.current, fullName, username, cred.next)
+    setCredBusy(false)
+    if (r.unauthorized) {
+      clearSession()
+      alert('Your session ended. Please sign in again.')
+      return
+    }
+    if (r.success) {
+      alert('✓ ' + (r.message || 'Credentials updated.'))
+      if (r.admin_name) setAdminName(r.admin_name)
+      setCred((prev) => ({
+        ...prev,
+        full_name: r.admin_name || fullName,
+        username: r.admin_user || username,
+        current: '', next: '', confirm: '',
+      }))
+      loadAdminStats()
+    } else {
+      alert(r.message || 'Could not update credentials.')
     }
   }
 
@@ -1041,6 +1085,93 @@ export default function Admin() {
             </div>
             <p className="text-[11px] text-slate-400 font-medium mt-3">
               Download a backup file, then use the Restore From Backup card above to load it back.
+            </p>
+          </div>
+
+          {/* Admin Account Settings */}
+          <div className="bg-white rounded-3xl border-2 border-slate-200 p-6 shadow-sm">
+            <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+              <span>🔐</span>
+              <span>Admin Account Settings</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Change your display name, username, or password. Enter your current password to confirm any change.
+            </p>
+            <form onSubmit={saveCredentials} className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4" autoComplete="off">
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1.5">Full Name</label>
+                <input
+                  type="text"
+                  id="credFullName"
+                  value={cred.full_name}
+                  onChange={(e) => setCred({ ...cred, full_name: e.target.value })}
+                  className={authInputCls}
+                  autoComplete="name"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1.5">Username</label>
+                <input
+                  type="text"
+                  id="credUsername"
+                  value={cred.username}
+                  onChange={(e) => setCred({ ...cred, username: e.target.value })}
+                  className={authInputCls}
+                  autoComplete="username"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1.5">
+                  Current Password <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="password"
+                  id="credCurrentPassword"
+                  placeholder="Enter your current password"
+                  value={cred.current}
+                  onChange={(e) => setCred({ ...cred, current: e.target.value })}
+                  className={authInputCls}
+                  autoComplete="current-password"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1.5">New Password</label>
+                <input
+                  type="password"
+                  id="credNewPassword"
+                  placeholder="Leave blank to keep current password"
+                  value={cred.next}
+                  onChange={(e) => setCred({ ...cred, next: e.target.value })}
+                  className={authInputCls}
+                  autoComplete="new-password"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-black uppercase text-slate-700 mb-1.5">Confirm New Password</label>
+                <input
+                  type="password"
+                  id="credConfirmPassword"
+                  placeholder="Re-enter new password"
+                  value={cred.confirm}
+                  onChange={(e) => setCred({ ...cred, confirm: e.target.value })}
+                  className={authInputCls}
+                  autoComplete="new-password"
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  id="btnSaveCredentials"
+                  disabled={credBusy}
+                  className="w-full py-2.5 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-black text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <span>💾</span>
+                  <span>{credBusy ? 'Saving...' : 'Save Credentials'}</span>
+                </button>
+              </div>
+            </form>
+            <p className="text-[11px] text-slate-400 font-medium mt-3">
+              After a change, other signed-in admin sessions are logged out. Your current session stays signed in.
             </p>
           </div>
 

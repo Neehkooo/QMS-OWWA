@@ -828,10 +828,21 @@ begin
   select count(distinct queue_id) into v_unique
   from pacd_client_services where service_date between v_from and v_to;
 
-  select coalesce(jsonb_agg(distinct trim(duty_officer)), '[]'::jsonb) into v_officers
-  from pacd_client_services
-  where service_date between v_from and v_to
-    and duty_officer is not null and trim(duty_officer) <> '';
+  -- Clean and dedupe officer names for the period: trim, collapse spaces,
+  -- uppercase so "Rome" and "ROME" count as one name. Keep the "Duty Officer"
+  -- placeholder only when no named officer is recorded.
+  with names as (
+    select upper(regexp_replace(btrim(duty_officer), '\s+', ' ', 'g')) as name,
+           min(service_date) as first_day
+    from pacd_client_services
+    where service_date between v_from and v_to
+      and duty_officer is not null and btrim(duty_officer) <> ''
+    group by 1
+  )
+  select coalesce(jsonb_agg(f.name order by f.first_day, f.name), '[]'::jsonb) into v_officers
+  from names f
+  where f.name <> 'DUTY OFFICER'
+     or not exists (select 1 from names n2 where n2.name <> 'DUTY OFFICER');
 
   return jsonb_build_object(
     'success', true,
@@ -1094,6 +1105,76 @@ language sql security definer set search_path = public, pg_temp as $$
   delete from admin_sessions where token = p_token;
   select jsonb_build_object('success', true, 'message', 'Logged out successfully.');
 $$;
+
+create or replace function qms_admin_update_credentials(
+  p_token uuid,
+  p_current_password text,
+  p_full_name text,
+  p_username text,
+  p_new_password text
+)
+returns jsonb
+language plpgsql security definer set search_path = public, extensions, pg_temp as $$
+declare
+  v_admin int := qms_admin_id(p_token);
+  v_full text := btrim(coalesce(p_full_name, ''));
+  v_username text := btrim(coalesce(p_username, ''));
+  v_new_password text := coalesce(p_new_password, '');
+  v_old admin_users%rowtype;
+  v_changed text := '';
+begin
+  if v_admin is null then
+    return jsonb_build_object('success', false, 'unauthorized', true, 'message', 'Unauthorized. Please log in as administrator.');
+  end if;
+
+  select * into v_old from admin_users where id = v_admin;
+  if not found then
+    return jsonb_build_object('success', false, 'unauthorized', true, 'message', 'Administrator account not found.');
+  end if;
+
+  if v_full = '' then
+    return jsonb_build_object('success', false, 'message', 'Full name is required.');
+  end if;
+  if length(v_username) < 3 then
+    return jsonb_build_object('success', false, 'message', 'Username must be at least 3 characters.');
+  end if;
+  if exists (select 1 from admin_users where lower(username) = lower(v_username) and id <> v_admin) then
+    return jsonb_build_object('success', false, 'message', 'Username is already taken.');
+  end if;
+  if v_new_password <> '' and length(v_new_password) < 6 then
+    return jsonb_build_object('success', false, 'message', 'New password must be at least 6 characters.');
+  end if;
+
+  if not qms_verify_admin_password(v_admin, coalesce(p_current_password, '')) then
+    perform pg_sleep(0.3);
+    return jsonb_build_object('success', false, 'message', 'Current password is incorrect.');
+  end if;
+
+  if v_full <> v_old.full_name then v_changed := v_changed || 'name '; end if;
+  if v_username <> v_old.username then v_changed := v_changed || 'username '; end if;
+  if v_new_password <> '' then v_changed := v_changed || 'password '; end if;
+  if v_changed = '' then
+    return jsonb_build_object('success', false, 'message', 'No changes to save.');
+  end if;
+
+  if v_new_password <> '' then
+    update admin_users
+    set full_name = v_full, username = v_username,
+        password_hash = crypt(v_new_password, gen_salt('bf', 10))
+    where id = v_admin;
+  else
+    update admin_users
+    set full_name = v_full, username = v_username
+    where id = v_admin;
+  end if;
+
+  -- Keep this session; sign out other sessions after a credential change.
+  delete from admin_sessions where admin_id = v_admin and token <> p_token;
+
+  return jsonb_build_object('success', true,
+    'message', 'Administrator ' || btrim(v_changed) || ' updated successfully.',
+    'admin_name', v_full, 'admin_user', v_username);
+end $$;
 
 -- ============================================================
 -- ADMIN: system stats and maintenance
@@ -1557,6 +1638,7 @@ declare
     'qms_admin_register(jsonb)',
     'qms_admin_login(jsonb)',
     'qms_admin_logout(uuid)',
+    'qms_admin_update_credentials(uuid,text,text,text,text)',
     'qms_admin_get_system_stats(uuid)',
     'qms_admin_reset_today(uuid)',
     'qms_admin_clear_test_data(uuid)',

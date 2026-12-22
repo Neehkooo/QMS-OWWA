@@ -48,6 +48,14 @@ export const api = {
     register: (payload) => rpc('qms_admin_register', { payload }),
     login: (payload) => rpc('qms_admin_login', { payload }),
     logout: (token) => rpc('qms_admin_logout', { p_token: token }),
+    updateCredentials: (token, currentPassword, fullName, username, newPassword) =>
+      rpc('qms_admin_update_credentials', {
+        p_token: token,
+        p_current_password: currentPassword,
+        p_full_name: fullName,
+        p_username: username,
+        p_new_password: newPassword,
+      }),
     stats: (token) => rpc('qms_admin_get_system_stats', { p_token: token }),
     resetToday: (token) => rpc('qms_admin_reset_today', { p_token: token }),
     clearTestData: (token) => rpc('qms_admin_clear_test_data', { p_token: token }),
