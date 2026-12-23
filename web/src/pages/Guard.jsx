@@ -292,7 +292,7 @@ export default function Guard() {
             <div className="border-l-2 border-slate-200 pl-3">
               <h1 className="text-base font-black text-slate-900 flex items-center gap-2">
                 PACD Entrance Kiosk <span className="text-[10px] font-black px-2 py-0.5 rounded bg-blue-700 text-white">PACD</span>
-                <span className="text-[10px] font-black px-2 py-0.5 rounded flat-brew-badge">☕ Migrant&apos;s Brew</span>
+                <span className="text-[10px] font-black px-2 py-0.5 rounded flat-brew-badge">☕ MIGRANTS&apos; BREW</span>
               </h1>
               <p className="text-xs text-slate-500 font-semibold">Public Assistance &amp; Client Registration</p>
             </div>
@@ -331,7 +331,7 @@ export default function Guard() {
           {/* Migrant's Brew note */}
           <div className="flex items-center gap-2.5 p-3 rounded-xl flat-brew-badge text-xs font-bold mb-6">
             <span className="text-lg">☕</span>
-            <span>Client Reminder: Free coffee and refreshments are available at <b>Migrant&apos;s Brew</b> while waiting.</span>
+            <span>While you wait, please enjoy complimentary coffee and refreshments at <b>Migrant&apos;s Brew</b>.</span>
           </div>
 
           <div className="mb-6">
@@ -414,18 +414,18 @@ export default function Guard() {
                 <div className="grid grid-cols-2 gap-2">
                   <label className={`${radioBase} ${gender === 'Male' ? radioOn : 'border-slate-300'}`}>
                     <input type="radio" name="gender" value="Male" checked={gender === 'Male'} onChange={() => setGender('Male')} className="hidden" />
-                    <span>👨 Male</span>
+                    <span>Male</span>
                   </label>
                   <label className={`${radioBase} ${gender === 'Female' ? 'border-pink-600 bg-pink-50 text-pink-800' : 'border-slate-300'}`}>
                     <input type="radio" name="gender" value="Female" checked={gender === 'Female'} onChange={() => setGender('Female')} className="hidden" />
-                    <span>👩 Female</span>
+                    <span>Female</span>
                   </label>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1.5">
-                  OFW Classification <span className="text-red-500">*</span>
+                  OFW Category <span className="text-red-500">*</span>
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <label className={`${radioBase} font-black ${ofwCat === 'Land-Based' ? 'border-blue-700 bg-blue-600 text-white' : 'border-slate-300'}`}>
@@ -445,7 +445,7 @@ export default function Guard() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-black text-amber-900 uppercase tracking-wider flex items-center gap-1.5">
                   <span>⭐</span>
-                  <span>Priority Lane (Optional)</span>
+                  <span>Courtesy Lane (Optional)</span>
                 </label>
                 <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full">
                   Verify client ID or condition before tagging
@@ -736,7 +736,7 @@ export default function Guard() {
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1.5">Priority Lane</label>
+                <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1.5">Courtesy Lane</label>
                 <select
                   id="ewPrioritySelect"
                   value={editPrio}
